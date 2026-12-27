@@ -1,0 +1,73 @@
+name: Build FongMi native SO from source
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  android-native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      MPV_ANDROID_NATIVE_ONLY: '1'
+      MPV_ANDROID_ARCHES: 'armv7l arm64'
+      LIBASS_GIT_COMMIT: cd8fce77b7d7886cee431d8a8b168779df518596
+    steps:
+      - name: Checkout FongMi Android build scripts
+        uses: actions/checkout@v4
+        with:
+          repository: FongMi/mpv-android
+          ref: c7f3159a3e8b06431af0986a216d0ed0d4aaf334
+          persist-credentials: false
+      - name: Checkout FongMi mpv
+        uses: actions/checkout@v4
+        with:
+          repository: FongMi/mpv
+          ref: 9bdb196515f473296b37b382b292e007ea9e8013
+          path: buildscripts/deps/mpv
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: temurin
+      - name: Install host build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y autoconf pkgconf libtool ninja-build cmake python3-venv gperf nasm patch ant wget unzip
+          python3 -m venv "$RUNNER_TEMP/mpv-tools"
+          "$RUNNER_TEMP/mpv-tools/bin/pip" install meson==1.12.1
+          echo "$RUNNER_TEMP/mpv-tools/bin" >> "$GITHUB_PATH"
+      - name: Resolve dependency revisions
+        run: |
+          buildscripts/include/ci.sh export > "$RUNNER_TEMP/native-deps.env"
+          cat "$RUNNER_TEMP/native-deps.env" >> "$GITHUB_ENV"
+      - name: Download and compile dependencies
+        run: buildscripts/include/ci.sh install
+      - name: Compile libmpv and FongMi JNI
+        run: buildscripts/include/ci.sh build
+      - name: Verify and stage Android shared libraries
+        run: |
+          mkdir -p native-output
+          {
+            printf 'mpv-android=%s\n' "$(git rev-parse HEAD)"
+            printf 'mpv=%s\n' "$(git -C buildscripts/deps/mpv rev-parse HEAD)"
+            cat "$RUNNER_TEMP/native-deps.env"
+          } > native-output/source-revisions.txt
+          for abi in armeabi-v7a arm64-v8a; do
+            src="app/src/main/libs/$abi"
+            for lib in libmpv.so libffmpeg.so libplayer.so; do
+              test -s "$src/$lib"
+            done
+            mkdir -p "native-output/$abi"
+            cp "$src/"*.so "native-output/$abi/"
+            for lib in "native-output/$abi/"*.so; do
+              readelf -h -d -l -W "$lib"
+            done > "native-output/$abi/elf-report.txt"
+          done
+          (cd native-output && sha256sum */*.so > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fongmi-mpv-native-so
+          path: native-output/
+          if-no-files-found: error
