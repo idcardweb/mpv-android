@@ -85,9 +85,25 @@ def link_inputs(prefix, flags, toolchain, arch):
     for flag in flags:
         if flag.startswith('-L'):
             directory = flag[2:].replace('${prefix}', str(root)).replace('${libdir}', str(libdir))
-            resolved = Path(directory).resolve()
+            candidate = Path(directory)
+            if not candidate.is_absolute():
+                candidate = root / candidate
+            elif not candidate.exists() and candidate.parts and candidate.parts[1] == 'home':
+                # pkg-config's sysroot prefix may be runner-absolute on the build host.
+                candidate = Path('/') / Path(*candidate.parts[2:])
+            resolved = candidate.resolve()
             if resolved != libdir and not any(resolved.is_relative_to(d) for d in resource_dirs):
-                raise ValueError(f'Unexpected pkg-config search directory: {flag}')
+                if resolved.is_relative_to(root):
+                    raise ValueError(f'Unexpected Android prefix search directory: {flag}')
+                # pkg-config can emit sysroot search paths alongside absolute -l flags.
+                toolchain_bin = Path(toolchain).resolve()
+                if '/sysroot/usr/lib/' not in str(resolved):
+                    raise ValueError(f'Unexpected pkg-config search directory: {flag}')
+                sysroot_root = (toolchain_bin.parent / 'sysroot/usr/lib').resolve()
+                runner_relative = Path(*resolved.parts[2:]) if len(resolved.parts) > 2 and resolved.parts[1] == 'home' else resolved
+                expected_relative = Path(*sysroot_root.parts[2:])
+                if not resolved.is_relative_to(sysroot_root) and not runner_relative.is_relative_to(expected_relative):
+                    raise ValueError(f'Sysroot search directory does not match the selected NDK: {flag}')
         elif flag in ('-pthread', '-lpthread', '-lrt', '-lc++', '-lstdc++', '-lc++_static',
                       '-lc++_shared', '-lc++abi', '-lunwind', '-latomic'):
             # pthread/rt are in bionic. The NDK C++ driver supplies static libc++;
@@ -116,8 +132,11 @@ def link_inputs(prefix, flags, toolchain, arch):
             if absolute.name == 'libatomic.a' and any(absolute.is_relative_to(d) for d in resource_dirs):
                 continue
             toolchain_bin = Path(toolchain).resolve()
-            sysroot_lib = toolchain_bin.parent / 'sysroot/usr/lib' / ('arm-linux-androideabi' if arch == 'armv7l' else 'aarch64-linux-android') / '23'
-            if not absolute.is_relative_to(sysroot_lib.resolve()):
+            sysroot_lib = (toolchain_bin.parent / 'sysroot/usr/lib' /
+                          ('arm-linux-androideabi' if arch == 'armv7l' else 'aarch64-linux-android') / '23').resolve()
+            runner_relative = Path(*absolute.parts[2:]) if len(absolute.parts) > 2 and absolute.parts[1] == 'home' else absolute
+            expected_relative = Path(*sysroot_lib.parts[2:])
+            if not absolute.is_relative_to(sysroot_lib) and not runner_relative.is_relative_to(expected_relative):
                 raise ValueError(f'Absolute library is outside the {arch} Android API 23 sysroot directory: {flag}')
             # pkg-config resolves bionic -l flags under the cross sysroot.
             # Translate only known Android system libs back to target clang -l flags.
