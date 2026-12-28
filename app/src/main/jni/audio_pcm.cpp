@@ -20,9 +20,14 @@ void on_audio_pcm(void *, const mpv_audio_pcm_frame *frame) {
 using SetAudioPcm = decltype(&mpv_set_audio_pcm_callback);
 
 SetAudioPcm set_audio_pcm() {
+#ifdef FONGMI_STATIC_PLAYER
+    // The private mpv API is deliberately not exported in the static build.
+    return &mpv_set_audio_pcm_callback;
+#else
     static auto method = reinterpret_cast<SetAudioPcm>(
         dlsym(RTLD_DEFAULT, "mpv_set_audio_pcm_callback"));
     return method;
+#endif
 }
 
 } // namespace
