@@ -1,0 +1,72 @@
+name: Build FongMi single JNI library
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  static-player:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      MPV_ANDROID_STATIC_PLAYER: '1'
+      MPV_ANDROID_ARCHES: 'armv7l arm64'
+      FFMPEG_GIT_COMMIT: f28c38dba6a5978dc42c727b2e8cc15ebd7a3b26
+      DAV1D_GIT_COMMIT: 5d6387559f488f5f5216b8d057a917979c768e2b
+      LIBASS_GIT_COMMIT: cd8fce77b7d7886cee431d8a8b168779df518596
+      LIBPLACEBO_GIT_COMMIT: 7f0b4f125d4cb440076f2c9a8bc0a96a8a06c9da
+    steps:
+      - name: Checkout this fork and selected branch
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Checkout pinned FongMi mpv core
+        uses: actions/checkout@v4
+        with:
+          repository: FongMi/mpv
+          ref: 9bdb196515f473296b37b382b292e007ea9e8013
+          path: buildscripts/deps/mpv
+          persist-credentials: false
+
+      - uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: temurin
+
+      - name: Install host build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y autoconf automake pkgconf libtool ninja-build cmake python3-venv gperf nasm patch ant wget unzip
+          python3 -m venv "$RUNNER_TEMP/mpv-tools"
+          "$RUNNER_TEMP/mpv-tools/bin/pip" install meson==1.12.1
+          echo "$RUNNER_TEMP/mpv-tools/bin" >> "$GITHUB_PATH"
+
+      - name: Download and build static dependencies
+        run: |
+          chmod +x buildscripts/scripts/ffmpeg.sh buildscripts/scripts/mpv.sh
+          bash buildscripts/include/ci.sh install
+
+      - name: Link and verify ARM64 and ARM32 JNI libraries
+        run: bash buildscripts/include/ci.sh build
+
+      - name: Upload verified single-library bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: fongmi-single-jni-arm
+          path: static-output/
+          if-no-files-found: error
+
+      - name: Upload build diagnostics if compilation fails
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fongmi-static-build-diagnostics
+          path: |
+            buildscripts/deps/mpv/_build_*/meson-logs/meson-log.txt
+            buildscripts/deps/mpv/_build_*/config.h
+            buildscripts/deps/ffmpeg/_build_*/ffbuild/config.log
+            static-output/reports/*-link.txt
+          if-no-files-found: ignore
