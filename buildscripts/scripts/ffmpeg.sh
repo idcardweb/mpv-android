@@ -45,9 +45,9 @@ android_cmake_install "$av3a_build"
 
 link_args=(--enable-static --enable-shared)
 if [[ ${MPV_ANDROID_STATIC_PLAYER:-0} == 1 ]]; then
-    # Do not call the shared aggregator in static mode: it removes the split
-    # archives and rewrites their pkg-config metadata for shared consumers.
-    link_args=(--enable-static --disable-shared --pkg-config-flags=--static)
+    # The Android packager needs these seven static archives. Keep FFmpeg's own
+    # shared aggregates disabled and retain its original --libs.private metadata.
+    link_args=(--enable-static --disable-shared)
 fi
 args=(
 	--target-os=android --enable-cross-compile

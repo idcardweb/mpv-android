@@ -1,72 +1,21 @@
 #!/bin/bash -e
 set -o pipefail
-
 . ../../include/path.sh
 . "$DIR/include/apply-dependency-patch.sh"
-
 build=_build$ndk_suffix
-
-check_iconv_files () {
-	for file in "$prefix_dir/include/iconv.h" "$prefix_dir/lib/libiconv.a" "$prefix_dir/lib/libcharset.a"; do
-		if [ ! -f "$file" ]; then
-			echo "Missing libiconv file: $file" >&2
-			exit 1
-		fi
-	done
-}
-
-patch_mpv_iconv_dependency () {
-	local iconv_dep
-
-	# Meson's built-in iconv dependency does not consult iconv.pc, and find_library()
-	# has no extra search dirs here. Provide the just-built static libiconv directly.
-	iconv_dep="iconv = declare_dependency(compile_args: ['-I$prefix_dir/include'], link_args: ['$prefix_dir/lib/libiconv.a', '$prefix_dir/lib/libcharset.a'])"
-	${SED:-sed} -i.bak \
-		-e "/^iconv = dependency('iconv', required: get_option('iconv'))$/c\\$iconv_dep" \
-		-e "/^iconv = declare_dependency(compile_args: \['-I.*\/include'\], link_args: \['.*\/libiconv\.a', '.*\/libcharset\.a'\])$/c\\$iconv_dep" \
-		meson.build
-	rm -f meson.build.bak
-}
-
-motion_receipt="$prefix_dir/share/mpv-motion/provenance.properties"
-if [ "$1" == "build" ]; then
-	# A failed rebuild must not leave an older archive accepted as current.
-	rm -f "$motion_receipt"
-elif [ "$1" == "clean" ]; then
-	rm -rf "$build"
-	exit 0
-else
-	exit 255
-fi
-
-unset CC CXX # meson wants these unset
-
-check_iconv_files
+if [[ ${1:-} == clean ]]; then rm -rf "$build"; exit 0; fi
+[[ ${1:-} == build ]] || exit 255
+unset CC CXX
+for file in "$prefix_dir/include/iconv.h" "$prefix_dir/lib/libiconv.a" "$prefix_dir/lib/libcharset.a"; do
+    test -s "$file" || { echo "Missing libiconv file: $file" >&2; exit 1; }
+done
 apply_dependency_patch mpv . "$DIR/patches/mpv-android-vulkan-loader.patch"
-patch_mpv_iconv_dependency
-
-# Canonical installed header identity: relative names and contents, not mtimes.
-libplacebo_headers_sha() {
-	(
-		cd "$prefix_dir/include"
-		find libplacebo -type f -print0 \
-			| LC_ALL=C sort -z \
-			| xargs -0 sha256sum --binary | sed 's/ \*/  /'
-	) | sha256sum | cut -d ' ' -f 1
-}
-
-libplacebo_archive_sha=$(sha256sum "$prefix_dir/lib/libplacebo.a" | cut -d ' ' -f 1)
-libplacebo_header_sha=$(libplacebo_headers_sha)
-
-motion_core=video/out/gpu_next/motion.c
-motion_header=video/out/gpu_next/motion.h
-motion_commit=$(git rev-parse HEAD)
-motion_source_sha=$(sha256sum "$motion_core" | cut -d ' ' -f 1)
-motion_header_sha=$(sha256sum "$motion_header" | cut -d ' ' -f 1)
-git diff --quiet HEAD -- "$motion_core" "$motion_header" LICENSE.LGPL || {
-	echo "Motion SDK source differs from its commit." >&2
-	exit 1
-}
+iconv_dep="iconv = declare_dependency(compile_args: ['-I$prefix_dir/include'], link_args: ['$prefix_dir/lib/libiconv.a', '$prefix_dir/lib/libcharset.a'])"
+${SED:-sed} -i.bak \
+    -e "/^iconv = dependency('iconv', required: get_option('iconv'))$/c\\$iconv_dep" \
+    -e "/^iconv = declare_dependency(compile_args: \\['-I.*\\/include'\\], link_args: \\['.*\\/libiconv\\.a', '.*\\/libcharset\\.a'\\])$/c\\$iconv_dep" \
+    meson.build
+rm -f meson.build.bak
 
 mpv_kind=shared
 mpv_file=libmpv.so
@@ -76,43 +25,40 @@ if [[ ${MPV_ANDROID_STATIC_PLAYER:-0} == 1 ]]; then
     mpv_file=libmpv.a
     link_options=(-Db_staticpic=true -Dprefer_static=true -Dlibdir=lib -Dcplugins=disabled)
 fi
-meson setup "$build" --cross-file "$prefix_dir"/crossfile.txt \
-	--default-library "$mpv_kind" "${link_options[@]}" \
-	-D{iconv,uchardet}=enabled \
-	-D{libarchive,dvdnav}=enabled \
-	-D{lua,libcurl,rubberband}=enabled \
-	-Dlibmpv=true -Dcplayer=false \
-	-Dlibbluray=enabled \
-	-Dvulkan=enabled \
-	-Dmanpage-build=disabled
-
+motion_receipt="$prefix_dir/share/mpv-motion/provenance.properties"
+rm -f "$motion_receipt"
+meson setup "$build" --cross-file "$prefix_dir/crossfile.txt" \
+    --default-library "$mpv_kind" "${link_options[@]}" \
+    -D{iconv,uchardet}=enabled -D{libarchive,dvdnav}=enabled \
+    -D{lua,libcurl,rubberband}=enabled -Dlibmpv=true -Dcplayer=false \
+    -Dlibbluray=enabled -Dvulkan=enabled -Dmanpage-build=disabled
 ninja -C "$build" -j"$cores"
-if [ ! -s "$build/$mpv_file" ]; then
-    echo "Meson did not produce the required $mpv_kind libmpv: $build/$mpv_file" >&2
-	exit 1
-fi
+test -s "$build/$mpv_file" || { echo "Meson did not produce $build/$mpv_file" >&2; exit 1; }
 DESTDIR="$prefix_dir" ninja -C "$build" install
 if [[ ${MPV_ANDROID_STATIC_PLAYER:-0} == 1 ]]; then
     test -s "$prefix_dir/lib/libmpv.a"
     test -s "$prefix_dir/lib/pkgconfig/mpv.pc"
     test -s "$prefix_dir/include/mpv/client.h"
 fi
-
-# Bind the installed archive to the source actually used by this build.
-[ "$motion_commit" = "$(git rev-parse HEAD)" ] &&
+libplacebo_headers_sha() {
+    (cd "$prefix_dir/include" && find libplacebo -type f -print0 | LC_ALL=C sort -z |
+        xargs -0 sha256sum --binary | sed 's/ \*/  /') | sha256sum | cut -d ' ' -f 1
+}
+libplacebo_archive_sha=$(sha256sum "$prefix_dir/lib/libplacebo.a" | cut -d ' ' -f 1)
+libplacebo_header_sha=$(libplacebo_headers_sha)
+motion_core=video/out/gpu_next/motion.c
+motion_header=video/out/gpu_next/motion.h
+motion_commit=$(git rev-parse HEAD)
+motion_source_sha=$(sha256sum "$motion_core" | cut -d ' ' -f 1)
+motion_header_sha=$(sha256sum "$motion_header" | cut -d ' ' -f 1)
+git diff --quiet HEAD -- "$motion_core" "$motion_header" LICENSE.LGPL || { echo 'Motion SDK source is dirty' >&2; exit 1; }
 [ "$motion_source_sha" = "$(sha256sum "$motion_core" | cut -d ' ' -f 1)" ] &&
 [ "$motion_header_sha" = "$(sha256sum "$motion_header" | cut -d ' ' -f 1)" ] &&
 git diff --quiet HEAD -- "$motion_core" "$motion_header" LICENSE.LGPL &&
-cmp -s "$motion_header" "$prefix_dir/include/mpv-motion/motion.h" || {
-	echo "Motion SDK source or installed header changed during build." >&2
-	exit 1
-}
+cmp -s "$motion_header" "$prefix_dir/include/mpv-motion/motion.h" || { echo 'Motion SDK source or installed header changed' >&2; exit 1; }
 [ "$libplacebo_archive_sha" = "$(sha256sum "$prefix_dir/lib/libplacebo.a" | cut -d ' ' -f 1)" ] &&
-[ "$libplacebo_header_sha" = "$(libplacebo_headers_sha)" ] || {
-	echo "Motion SDK libplacebo inputs changed during build." >&2
-	exit 1
-}
-motion_archive_sha=$(sha256sum "$prefix_dir/lib/libmpv-motion.a" | cut -d ' ' -f 1)
+[ "$libplacebo_header_sha" = "$(libplacebo_headers_sha)" ] || { echo 'Motion SDK libplacebo input changed' >&2; exit 1; }
+archive_sha=$(sha256sum "$prefix_dir/lib/libmpv-motion.a" | cut -d ' ' -f 1)
 mkdir -p "$(dirname "$motion_receipt")"
 cat >"$motion_receipt.tmp" <<EOF
 schema.version=1
@@ -120,7 +66,7 @@ mpv-motion.arch=$prefix_name
 mpv-motion.commit=$motion_commit
 mpv-motion.source.sha256=$motion_source_sha
 mpv-motion.header.sha256=$motion_header_sha
-mpv-motion.archive.sha256=$motion_archive_sha
+mpv-motion.archive.sha256=$archive_sha
 libplacebo.archive.sha256=$libplacebo_archive_sha
 libplacebo.headers.sha256=$libplacebo_header_sha
 EOF
