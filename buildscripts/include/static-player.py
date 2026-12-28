@@ -88,9 +88,14 @@ def link_inputs(prefix, flags, toolchain, arch):
             candidate = Path(directory)
             if not candidate.is_absolute():
                 candidate = root / candidate
-            elif not candidate.exists() and candidate.parts and candidate.parts[1] == 'home':
-                # pkg-config's sysroot prefix may be runner-absolute on the build host.
-                candidate = Path('/') / Path(*candidate.parts[2:])
+            elif candidate.parts and candidate.parts[1] == 'home':
+                # Cross pkg-config may print a runner-absolute sysroot path that does
+                # not exist on the host filesystem; strip only /home/runner/work/<repo>.
+                parts = candidate.parts
+                if len(parts) >= 5 and parts[1:3] == ('home', 'runner') and parts[3] == 'work':
+                    candidate = Path('/') / Path(*parts[5:])
+                elif not candidate.exists():
+                    candidate = Path('/') / Path(*parts[2:])
             resolved = candidate.resolve()
             if resolved != libdir and not any(resolved.is_relative_to(d) for d in resource_dirs):
                 if resolved.is_relative_to(root):
