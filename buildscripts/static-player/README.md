@@ -30,6 +30,6 @@
 5. 等待任务结束。失败时点开红色 step 查看日志；成功时进入该次 run 页面底部 **Artifacts**，下载 `fongmi-single-jni-arm`。
 6. ZIP 中应包含 `jniLibs/armeabi-v7a/libfongmi_player.so`、`jniLibs/arm64-v8a/libfongmi_player.so`、`app/src/main/java/is/xyz/mpv/MPVLib.kt`、ABI ELF 验证报告与 `SHA256SUMS`。把两种 ABI 的 `.so` 放到宿主模块 `src/main/jniLibs` 的对应目录，并用产物中的 `MPVLib.kt` 替换**宿主里的 FongMi Kotlin 桥**，不要动 Java 委托器或 OSD/CA 资源。移除宿主模块里专门为旧 FongMi 方案拷入的动态库副本；**不要删宿主其他播放器自带的 FFmpeg 或 C++ 共享库**。
 
-workflow 静态检查和 shell/Python 语法检查已通过；链接器脚本的 archive 闭包、ARM ABI、JNI 导出、DT_NEEDED、系统符号与 16 KiB 对齐检查有本地测试夹具回归。但这里没有执行完整 NDK 交叉编译，**Actions 真实产物生成及每 ABI 仅一个 JNI ELF 仍须在实际 run 日志和 Artifact 中确认**。如果本次已经有成功 run，应先解压刚下载的 ZIP 看文件名及 `SHA256SUMS`；ZIP 如仍只有 linker map，不要用于播放器，上传替换包中的新文件并重新 Run workflow。
+针对 Actions 日志里传入宿主机 NDK `libatomic.a` 的失败，替换包已更新为：对显式 NDK `libatomic.a` 链接输入进行忽略，让各 ABI 的目标 `clang++` 驱动自行挑选对应 compiler-rt；其余绝对 `.a` 仍必须位于该 ABI 的 prefix。workflow/shell/Python 检查、JNI 名称与链接器测试夹具在此补丁后再次通过。它仍不是一次真实 NDK 运行证明。请先把这一版重新上传并 Commit，再运行 workflow；失败时提供新的首个报错日志。
 
 产物的 ELF 检查只证明静态链接结构和 JNI 导出，不代表目标应用的所有 JNI 回调、Dolby Vision、解码器、Harmony 播放、渲染和 native ABI 兼容已经过设备验收。首次成功后还需要与对应 `MPVLib.kt` 集成，在播放器进程中测 ARMv7/ARM64 加载、启动、网络片、截图、音频 PCM、END_FILE 回调和释放后重建。
