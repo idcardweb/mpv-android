@@ -68,8 +68,16 @@ git diff --quiet HEAD -- "$motion_core" "$motion_header" LICENSE.LGPL || {
 	exit 1
 }
 
+mpv_kind=shared
+mpv_file=libmpv.so
+link_options=()
+if [[ ${MPV_ANDROID_STATIC_PLAYER:-0} == 1 ]]; then
+    mpv_kind=static
+    mpv_file=libmpv.a
+    link_options=(-Db_staticpic=true -Dprefer_static=true -Dlibdir=lib -Dcplugins=disabled)
+fi
 meson setup "$build" --cross-file "$prefix_dir"/crossfile.txt \
-	--default-library shared \
+	--default-library "$mpv_kind" "${link_options[@]}" \
 	-D{iconv,uchardet}=enabled \
 	-D{libarchive,dvdnav}=enabled \
 	-D{lua,libcurl,rubberband}=enabled \
@@ -79,11 +87,16 @@ meson setup "$build" --cross-file "$prefix_dir"/crossfile.txt \
 	-Dmanpage-build=disabled
 
 ninja -C "$build" -j"$cores"
-if [ ! -s "$build/libmpv.so" ]; then
-	echo "Meson did not produce the required shared libmpv: $build/libmpv.so" >&2
+if [ ! -s "$build/$mpv_file" ]; then
+    echo "Meson did not produce the required $mpv_kind libmpv: $build/$mpv_file" >&2
 	exit 1
 fi
 DESTDIR="$prefix_dir" ninja -C "$build" install
+if [[ ${MPV_ANDROID_STATIC_PLAYER:-0} == 1 ]]; then
+    test -s "$prefix_dir/lib/libmpv.a"
+    test -s "$prefix_dir/lib/pkgconfig/mpv.pc"
+    test -s "$prefix_dir/include/mpv/client.h"
+fi
 
 # Bind the installed archive to the source actually used by this build.
 [ "$motion_commit" = "$(git rev-parse HEAD)" ] &&

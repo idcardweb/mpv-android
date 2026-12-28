@@ -43,6 +43,12 @@ android_cmake_setup "$av3a_source" "$av3a_build" -DBUILD_SHARED_LIBS=OFF
 android_cmake_build "$av3a_build"
 android_cmake_install "$av3a_build"
 
+link_args=(--enable-static --enable-shared)
+if [[ ${MPV_ANDROID_STATIC_PLAYER:-0} == 1 ]]; then
+    # Do not call the shared aggregator in static mode: it removes the split
+    # archives and rewrites their pkg-config metadata for shared consumers.
+    link_args=(--enable-static --disable-shared --pkg-config-flags=--static)
+fi
 args=(
 	--target-os=android --enable-cross-compile
 	--cross-prefix=$ndk_triple- --cc=$CC --pkg-config=pkg-config --nm=llvm-nm
@@ -51,7 +57,7 @@ args=(
 	--extra-cflags="-I$prefix_dir/include $cpuflags" --extra-ldflags="-L$prefix_dir/lib"
 
 	--enable-{jni,mediacodec,mbedtls,libdav1d,libxml2,libaribcaption,libarcdav3a,libuavs3d} --disable-vulkan
-	--enable-{static,shared,pic,gpl,version3}
+	"${link_args[@]}" --enable-{pic,gpl,version3}
 
 	# disable unneeded parts
 	--disable-{stripping,doc,programs}
@@ -68,6 +74,13 @@ args=(
 
 make -j$cores
 make DESTDIR="$prefix_dir" install
+if [[ ${MPV_ANDROID_STATIC_PLAYER:-0} == 1 ]]; then
+    for lib in avdevice avfilter avformat avcodec swresample swscale avutil; do
+        test -s "$prefix_dir/lib/lib$lib.a"
+        test -s "$prefix_dir/lib/pkgconfig/lib$lib.pc"
+    done
+    exit 0
+fi
 
 # Keep the individual shared builds as the exact public symbol/version reference.
 # Only the aggregate library is installed for mpv and the Media3 consumers.
