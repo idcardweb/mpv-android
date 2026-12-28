@@ -64,9 +64,17 @@ fetch_prefix() {
 
 validate_base_prefix() {
 	local arch
-	for arch in $MPV_ANDROID_ARCHES; do
-		[[ -s "prefix/$arch/lib/libffmpeg.so" &&
-		   -s "prefix/$arch/lib/libshaderc.a" &&
+    local lib
+    for arch in $MPV_ANDROID_ARCHES; do
+        if [[ ${MPV_ANDROID_STATIC_PLAYER:-0} == 1 ]]; then
+            for lib in avdevice avfilter avformat avcodec swresample swscale avutil; do
+                [[ -s "prefix/$arch/lib/lib$lib.a" &&
+                   -s "prefix/$arch/lib/pkgconfig/lib$lib.pc" ]] || return 1
+            done
+        else
+            [[ -s "prefix/$arch/lib/libffmpeg.so" ]] || return 1
+        fi
+        [[ -s "prefix/$arch/lib/libshaderc.a" &&
 		   -s "prefix/$arch/lib/liblcms2.a" &&
 		   -s "prefix/$arch/lib/pkgconfig/lcms2.pc" &&
 		   -s "prefix/$arch/share/licenses/lcms2/LICENSE" ]] || return 1
@@ -183,7 +191,8 @@ if [[ "$1" == export || "$1" == install ]]; then
 		exit 1
 	fi
 	ci_cache_id=$(printf '%s\n' "$ci_tarball" "$native_source_id" \
-		"$prefix_recipe_id" "$MPV_ANDROID_ARCHES" | sha256sum)
+		"$prefix_recipe_id" "$MPV_ANDROID_ARCHES" \
+        "static-player=${MPV_ANDROID_STATIC_PLAYER:-0}" | sha256sum)
 	ci_cache_id=${ci_cache_id%%[[:space:]]*}
 	if [[ ! "$ci_cache_id" =~ ^[0-9a-f]{64}$ ]]; then
 		echo "Failed to compute dependency cache identifier." >&2
@@ -255,7 +264,12 @@ for arch in $MPV_ANDROID_ARCHES; do
 	}
 done
 
-msg "Building mpv-android"
-./buildall.sh -n
+if [[ ${MPV_ANDROID_STATIC_PLAYER:-0} == 1 ]]; then
+    msg "Linking the self-contained JNI player"
+    bash ./include/link-static-player.sh
+else
+    msg "Building mpv-android"
+    ./buildall.sh -n
+fi
 
 exit 0
