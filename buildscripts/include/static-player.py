@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Link and verify the ARM JNI bundle; never consume an app-side shared library."""
+"""Link and verify the ARM JNI bundle; fail closed on external dependencies."""
 import os
 import re
 import shlex
@@ -42,32 +42,40 @@ def pkg_flags(prefix):
     env['PKG_CONFIG_SYSROOT_DIR'] = str(prefix)
     env['PKG_CONFIG_LIBDIR'] = str(prefix / 'lib/pkgconfig')
     packages = ['mpv', 'iconv', *['lib' + lib for lib in FFMPEG]]
-    # Meson emits only the public link line for libmpv.a. Parse its complete
-    # generated .pc metadata (including the fork's static dependencies) instead.
-    tokens = shlex.split(capture(['pkg-config', '--static', '--libs-only-other', *packages], env=env))
+    tokens = shlex.split(capture(['pkg-config', '--static', '--libs', *packages], env=env))
     for package in packages:
         pc = prefix / 'lib/pkgconfig' / (package + '.pc')
         if not pc.is_file():
             raise ValueError(f'Missing pkg-config file: {pc}')
         for line in pc.read_text(encoding='utf-8').splitlines():
-            if not line.startswith(('Libs:', 'Libs.private:')):
-                continue
-            for token in shlex.split(line.split(':', 1)[1]):
-                if token not in tokens:
-                    tokens.append(token)
+            if line.startswith(('Libs:', 'Libs.private:')):
+                for token in shlex.split(line.split(':', 1)[1]):
+                    if token not in tokens:
+                        tokens.append(token)
     return tokens
 
 
-def link_inputs(prefix, flags):
-    """Convert every app -l flag to an explicit archive; reject unsafe fallbacks."""
+def toolchain_resource_dirs(toolchain):
+    """Return the NDK compiler-rt resource roots, not the host compiler's."""
+    toolchain = Path(toolchain).resolve()
+    root = toolchain.parent / 'lib/clang'
+    versions = sorted(root.iterdir()) if root.is_dir() else []
+    return {(version / 'lib').resolve() for version in versions}
+
+
+def link_inputs(prefix, flags, toolchain):
+    """Convert application link inputs to verified archives and system libraries."""
     root = prefix.resolve(strict=True)
-    libdir = root / 'lib'
+    libdir = (root / 'lib').resolve()
+    resource_dirs = toolchain_resource_dirs(toolchain)
     archives, system = [], set()
 
-    def add_archive(path):
-        archive = path.resolve(strict=True)
-        if not archive.is_relative_to(libdir) or archive.suffix != '.a':
-            raise ValueError(f'Not an Android prefix archive: {path}')
+    def add_archive(path, allow_toolchain=False):
+        archive = Path(path).resolve(strict=True)
+        in_prefix = archive.is_relative_to(libdir)
+        in_ndk = allow_toolchain and any(archive.is_relative_to(d) for d in resource_dirs)
+        if not (in_prefix or in_ndk) or archive.suffix != '.a':
+            raise ValueError(f'Archive outside verified Android prefix/NDK roots: {path}')
         with archive.open('rb') as stream:
             if stream.read(8) != b'!<arch>\n':
                 raise ValueError(f'Not a normal static archive: {path}')
@@ -77,22 +85,23 @@ def link_inputs(prefix, flags):
     for flag in flags:
         if flag.startswith('-L'):
             directory = flag[2:].replace('${prefix}', str(root)).replace('${libdir}', str(libdir))
-            if Path(directory).resolve() != libdir:
+            resolved = Path(directory).resolve()
+            if resolved != libdir and not any(resolved.is_relative_to(d) for d in resource_dirs):
                 raise ValueError(f'Unexpected pkg-config search directory: {flag}')
         elif flag in ('-pthread', '-lpthread', '-lrt', '-lc++', '-lstdc++', '-lc++_static',
-                      '-lc++_shared', '-lc++abi', '-lunwind'):
-            # bionic supplies pthread/rt. The NDK driver supplies its static C++
-            # runtime and unwinder. arcdav3a.pc explicitly carries -lc++_shared;
-            # FFmpeg uses that for its configure probe, not the final link.
+                      '-lc++_shared', '-lc++abi', '-lunwind', '-latomic'):
+            # pthread/rt are in bionic. The NDK C++ driver supplies static libc++;
+            # compiler-rt links libatomic from its selected NDK resource directory.
             continue
         elif flag == '-framework' or flag.startswith('-Wl,'):
-            # Reject Apple frameworks and raw linker flags instead of accidentally
-            # omitting a non-system dependency on Android.
-            raise ValueError(f'Unsupported or unexpected linker flag: {flag}')
+            raise ValueError(f'Unsupported pkg-config linker flag: {flag}')
         elif flag.startswith('-l'):
             name = flag[2:]
-            if name in SYSTEM or name == 'atomic':
+            if name in SYSTEM:
                 system.add(name)
+            elif name == 'atomic':
+                # Use the clang driver to select the correct NDK compiler-rt archive for this target ABI.
+                continue
             elif name.startswith(':') and name.endswith('.a'):
                 add_archive(libdir / name[1:])
             elif re.fullmatch(r'[A-Za-z0-9_+.-]+', name):
@@ -100,7 +109,11 @@ def link_inputs(prefix, flags):
             else:
                 raise ValueError(f'Unexpected pkg-config library: {flag}')
         elif flag.startswith('/') and flag.endswith('.a'):
-            add_archive(Path(flag))
+            archive = Path(flag).resolve()
+            if archive.name == 'libatomic.a' and any(archive.is_relative_to(d) for d in resource_dirs):
+                # Do not pass NDK resource paths as positional link inputs. The target clang++ driver picks the matching compiler-rt archive.
+                continue
+            add_archive(archive)
         else:
             raise ValueError(f'Unsupported pkg-config linker flag: {flag}')
     required = {'libmpv.a', 'libmpv-motion.a', 'libplacebo.a', 'libshaderc.a', 'libass.a', 'liblua.a',
@@ -115,23 +128,20 @@ def link_inputs(prefix, flags):
 
 def verify(readelf, path, elfclass, machine, exports):
     header = capture([readelf, '-hW', path])
-    if not all(re.search(pattern, header, re.M) for pattern in (
+    if not all(re.search(p, header, re.M) for p in (
         rf'^\s*Class:\s+{elfclass}\s*$', rf'^\s*Machine:\s+{machine}\s*$',
-        r'^\s*Type:\s+DYN\b', r'^\s*Data:.*little endian',
-    )):
-        raise ValueError(f'Wrong ELF type or ABI: {path}')
+        r'^\s*Type:\s+DYN\b', r'^\s*Data:.*little endian')):
+        raise ValueError(f'Wrong ELF type/ABI: {path}')
     dynamic = capture([readelf, '-dW', path])
     soname = re.findall(r'\(SONAME\).*\[([^]]+)\]', dynamic)
     needed = set(re.findall(r'\(NEEDED\).*\[([^]]+)\]', dynamic))
-    unexpected = needed - {f'lib{name}.so' for name in SYSTEM}
-    if soname != [SONAME] or unexpected or not needed:
+    if soname != [SONAME] or needed - {f'lib{name}.so' for name in SYSTEM} or not needed:
         raise ValueError(f'Unexpected SONAME/DT_NEEDED: {soname}, {sorted(needed)}')
     if re.search(r'TEXTREL|\((?:RPATH|RUNPATH)\)', dynamic):
         raise ValueError(f'Text relocation or runtime search path in {path}')
     programs = capture([readelf, '-lW', path])
     loads = [line.split() for line in programs.splitlines() if line.lstrip().startswith('LOAD ')]
-    if not loads or any(int(p[-1], 16) < 16384 or
-                        (int(p[1], 16) - int(p[2], 16)) % 16384 for p in loads):
+    if not loads or any(int(f[-1], 16) < 16384 or (int(f[1], 16) - int(f[2], 16)) % 16384 for f in loads):
         raise ValueError(f'Invalid 16 KiB PT_LOAD alignment: {path}')
     symbols = capture([readelf, '--dyn-syms', '-W', path])
     defined, imported = set(), set()
@@ -145,12 +155,10 @@ def verify(readelf, path, elfclass, machine, exports):
         elif fields[4] in ('GLOBAL', 'WEAK', 'UNIQUE') and fields[5] in ('DEFAULT', 'PROTECTED'):
             defined.add(name)
     if defined != exports:
-        raise ValueError(f'JNI exports mismatch: missing={sorted(exports - defined)}, extra={sorted(defined - exports)}')
-    private_imports = {name for name in imported
-                       if re.match(r'^(mpv_|av_|avcodec_|avformat_|avutil_|avfilter_|avio_|sws_|swr_|'
-                                   r'pl_|ass_|lua_|_Z|__cxa_throw)', name)}
-    if private_imports:
-        raise ValueError(f'Still importing application-side symbols: {sorted(private_imports)}')
+        raise ValueError(f'JNI exports mismatch: missing={sorted(exports-defined)}, extra={sorted(defined-exports)}')
+    private = {n for n in imported if re.match(r'^(mpv_|av_|avcodec_|avformat_|avutil_|avfilter_|avio_|sws_|swr_|pl_|ass_|lua_|_Z|__cxa_throw)', n)}
+    if private:
+        raise ValueError(f'Unresolved application-side symbols: {sorted(private)}')
     return header + dynamic + programs + symbols
 
 
@@ -158,43 +166,41 @@ def main(toolchain, out):
     kotlin_path = Path('app/src/main/java/is/xyz/mpv/MPVLib.kt')
     template = Path('buildscripts/static-player/MPVLib.kt')
     old = kotlin_path.read_text(encoding='utf-8')
-    start = old.index('    init {')
-    boundary = old.index('    interface Stream', start)
-    static_kotlin = old[:start] + '    init {\n        System.loadLibrary("fongmi_player")\n    }\n' + old[boundary:]
+    start, end = old.index('    init {'), old.index('    interface Stream', old.index('    init {'))
+    static_kotlin = old[:start] + '    init {\n        System.loadLibrary("fongmi_player")\n    }\n' + old[end:]
     if template.read_text(encoding='utf-8') != static_kotlin:
-        raise ValueError('Static Kotlin bridge is out of sync with the fork; review the JNI contract')
+        raise ValueError('Static Kotlin bridge is out of sync with the fork')
     exports = expected_exports(static_kotlin)
     version_map = out / 'jni-exports.map'
-    version_map.write_text('{\n  global:\n' + ''.join(f'    {s};\n' for s in sorted(exports)) + '  local: *;\n};\n')
+    version_map.write_text('{\n global:\n' + ''.join(f'  {s};\n' for s in sorted(exports)) + ' local: *;\n};\n')
     source_dir = Path('app/src/main/jni')
     reports = out / 'reports'
     reports.mkdir()
     for arch, abi, triple, elfclass, machine in ABIS:
         prefix = Path('buildscripts/prefix', arch).resolve(strict=True)
         flags = pkg_flags(prefix)
-        archives, system = link_inputs(prefix, flags)
+        archives, system = link_inputs(prefix, flags, toolchain)
         build = Path('buildscripts/deps/mpv', '_build_' + arch)
         config = (build / 'config.h').read_text()
         for feature in ('VULKAN', 'DOVI_METADATA_P81', 'LIBASS', 'LIBPLACEBO', 'LUA', 'LIBBLURAY'):
             if not re.search(rf'^#define HAVE_{feature}\s+1\s*$', config, re.M):
-                raise ValueError(f'{arch}: expected mpv feature is missing: {feature}')
+                raise ValueError(f'{arch}: missing mpv feature {feature}')
         abi_out = out / 'jniLibs' / abi
         abi_out.mkdir(parents=True)
         output = abi_out / SONAME
-        command = [toolchain / (triple + '-clang++'), '-shared', '-fPIC', '-O2', '-Werror',
+        command = [Path(toolchain) / (triple + '-clang++'), '-shared', '-fPIC', '-O2', '-Werror',
                    '-std=c++20', '-fvisibility=hidden', '-ffunction-sections', '-fdata-sections',
                    '-DFONGMI_STATIC_PLAYER=1', '-static-libstdc++', '-I' + str(prefix / 'include'),
                    '-Wl,-soname,' + SONAME, '-Wl,--version-script,' + str(version_map),
                    '-Wl,--no-undefined,--no-undefined-version,--gc-sections,--as-needed',
                    '-Wl,-Bsymbolic,-z,text,-z,max-page-size=16384', '-o', output,
                    *[source_dir / (name + '.cpp') for name in JNI_SOURCES],
-                   '-Wl,--start-group', *archives, '-Wl,--whole-archive', str(prefix / 'lib/libmpv-motion.a'), '-Wl,--no-whole-archive', '-Wl,--end-group',
+                   '-Wl,--start-group', *archives, '-Wl,--end-group',
                    *['-l' + name for name in sorted(system | {'log', 'dl', 'jnigraphics'})]]
         (reports / (abi + '-link.txt')).write_text(shlex.join(map(str, command)) + '\n')
         run(command)
-        run([toolchain / 'llvm-strip', '--strip-unneeded', output])
-        report = verify(toolchain / 'llvm-readelf', output, elfclass, machine, exports)
-        (reports / (abi + '-elf.txt')).write_text(report)
+        run([Path(toolchain) / 'llvm-strip', '--strip-unneeded', output])
+        (reports / (abi + '-elf.txt')).write_text(verify(Path(toolchain) / 'llvm-readelf', output, elfclass, machine, exports))
     target = out / kotlin_path
     target.parent.mkdir(parents=True)
     target.write_text(static_kotlin, encoding='utf-8')

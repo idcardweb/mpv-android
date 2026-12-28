@@ -15,7 +15,7 @@ export PATH="${bins[0]}:$PATH"
 out="$PWD/static-output"
 rm -rf -- "$out"
 mkdir -p "$out"
-python3 buildscripts/include/static-player.py "${bins[0]}" "$out"
+ANDROID_NDK_ROOT="$ndk" python3 buildscripts/include/static-player.py "${bins[0]}" "$out"
 cp "$ndk/source.properties" "$out/ndk-source.properties"
 cp buildscripts/include/depinfo.sh "$out/dependency-versions.txt"
 {
