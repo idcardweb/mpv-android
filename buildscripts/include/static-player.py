@@ -63,7 +63,7 @@ def toolchain_resource_dirs(toolchain):
     return {(version / 'lib').resolve() for version in versions}
 
 
-def link_inputs(prefix, flags, toolchain):
+def link_inputs(prefix, flags, toolchain, arch):
     """Convert application link inputs to verified archives and system libraries."""
     root = prefix.resolve(strict=True)
     libdir = (root / 'lib').resolve()
@@ -108,12 +108,28 @@ def link_inputs(prefix, flags, toolchain):
                 add_archive(libdir / ('lib' + name + '.a'))
             else:
                 raise ValueError(f'Unexpected pkg-config library: {flag}')
-        elif flag.startswith('/') and flag.endswith('.a'):
-            archive = Path(flag).resolve()
-            if archive.name == 'libatomic.a' and any(archive.is_relative_to(d) for d in resource_dirs):
-                # Do not pass NDK resource paths as positional link inputs. The target clang++ driver picks the matching compiler-rt archive.
+        elif flag.startswith('/') and flag.endswith(('.so', '.a')):
+            absolute = Path(flag).resolve()
+            if absolute.is_relative_to(libdir):
+                add_archive(absolute)
                 continue
-            add_archive(archive)
+            if absolute.name == 'libatomic.a' and any(absolute.is_relative_to(d) for d in resource_dirs):
+                continue
+            toolchain_bin = Path(toolchain).resolve()
+            sysroot_lib = toolchain_bin.parent / 'sysroot/usr/lib' / ('arm-linux-androideabi' if arch == 'armv7l' else 'aarch64-linux-android') / '23'
+            if not absolute.is_relative_to(sysroot_lib.resolve()):
+                raise ValueError(f'Absolute library is outside the {arch} Android API 23 sysroot directory: {flag}')
+            # pkg-config resolves bionic -l flags under the cross sysroot.
+            # Translate only known Android system libs back to target clang -l flags.
+            name = absolute.name
+            if not name.startswith('lib') or not name.endswith(('.so', '.a')):
+                raise ValueError(f'Unexpected absolute sysroot library: {flag}')
+            system_name = name[3:].rsplit('.', 1)[0]
+            if system_name not in SYSTEM:
+                raise ValueError(f'Unexpected absolute sysroot library: {flag}')
+            if system_name == 'android' and not absolute.name.endswith('.so'):
+                raise ValueError(f'Expected a dynamic system library for {flag}')
+            system.add(system_name)
         else:
             raise ValueError(f'Unsupported pkg-config linker flag: {flag}')
     required = {'libmpv.a', 'libmpv-motion.a', 'libplacebo.a', 'libshaderc.a', 'libass.a', 'liblua.a',
@@ -179,7 +195,7 @@ def main(toolchain, out):
     for arch, abi, triple, elfclass, machine in ABIS:
         prefix = Path('buildscripts/prefix', arch).resolve(strict=True)
         flags = pkg_flags(prefix)
-        archives, system = link_inputs(prefix, flags, toolchain)
+        archives, system = link_inputs(prefix, flags, toolchain, arch)
         build = Path('buildscripts/deps/mpv', '_build_' + arch)
         config = (build / 'config.h').read_text()
         for feature in ('VULKAN', 'DOVI_METADATA_P81', 'LIBASS', 'LIBPLACEBO', 'LUA', 'LIBBLURAY'):
