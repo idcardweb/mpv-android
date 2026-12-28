@@ -9,7 +9,7 @@ from pathlib import Path
 
 SONAME = 'libfongmi_player.so'
 JNI_PREFIX = 'Java_is_xyz_mpv_MPVLib_'
-SYSTEM = frozenset('c m dl log android jnigraphics mediandk z EGL GLESv2 OpenSLES'.split())
+SYSTEM = frozenset('c m dl log android jnigraphics mediandk z EGL GLESv2 OpenSLES vulkan'.split())
 FFMPEG = 'avdevice avfilter avformat avcodec swresample swscale avutil'.split()
 JNI_SOURCES = 'main stream render request log jni_utils property event audio_pcm thumbnail'.split()
 ABIS = (
@@ -42,7 +42,20 @@ def pkg_flags(prefix):
     env['PKG_CONFIG_SYSROOT_DIR'] = str(prefix)
     env['PKG_CONFIG_LIBDIR'] = str(prefix / 'lib/pkgconfig')
     packages = ['mpv', 'iconv', *['lib' + lib for lib in FFMPEG]]
-    return shlex.split(capture(['pkg-config', '--static', '--libs', *packages], env=env))
+    # Meson emits only the public link line for libmpv.a. Parse its complete
+    # generated .pc metadata (including the fork's static dependencies) instead.
+    tokens = shlex.split(capture(['pkg-config', '--static', '--libs-only-other', *packages], env=env))
+    for package in packages:
+        pc = prefix / 'lib/pkgconfig' / (package + '.pc')
+        if not pc.is_file():
+            raise ValueError(f'Missing pkg-config file: {pc}')
+        for line in pc.read_text(encoding='utf-8').splitlines():
+            if not line.startswith(('Libs:', 'Libs.private:')):
+                continue
+            for token in shlex.split(line.split(':', 1)[1]):
+                if token not in tokens:
+                    tokens.append(token)
+    return tokens
 
 
 def link_inputs(prefix, flags):
@@ -63,7 +76,8 @@ def link_inputs(prefix, flags):
 
     for flag in flags:
         if flag.startswith('-L'):
-            if Path(flag[2:]).resolve() != libdir:
+            directory = flag[2:].replace('${prefix}', str(root)).replace('${libdir}', str(libdir))
+            if Path(directory).resolve() != libdir:
                 raise ValueError(f'Unexpected pkg-config search directory: {flag}')
         elif flag in ('-pthread', '-lpthread', '-lrt', '-lc++', '-lstdc++', '-lc++_static',
                       '-lc++_shared', '-lc++abi', '-lunwind'):
@@ -71,6 +85,10 @@ def link_inputs(prefix, flags):
             # runtime and unwinder. arcdav3a.pc explicitly carries -lc++_shared;
             # FFmpeg uses that for its configure probe, not the final link.
             continue
+        elif flag == '-framework' or flag.startswith('-Wl,'):
+            # Reject Apple frameworks and raw linker flags instead of accidentally
+            # omitting a non-system dependency on Android.
+            raise ValueError(f'Unsupported or unexpected linker flag: {flag}')
         elif flag.startswith('-l'):
             name = flag[2:]
             if name in SYSTEM or name == 'atomic':
@@ -85,8 +103,9 @@ def link_inputs(prefix, flags):
             add_archive(Path(flag))
         else:
             raise ValueError(f'Unsupported pkg-config linker flag: {flag}')
-    required = {'libmpv.a', 'libplacebo.a', 'libshaderc.a', 'libass.a', 'liblua.a',
+    required = {'libmpv.a', 'libmpv-motion.a', 'libplacebo.a', 'libshaderc.a', 'libass.a', 'liblua.a',
                 'libiconv.a', 'libcharset.a', 'libarcdav3a.a', 'libear.a',
+                'libbz2.a', 'liblzma.a', 'libzstd.a', 'libarchive.a',
                 *['lib' + lib + '.a' for lib in FFMPEG]}
     missing = required - {p.name for p in archives}
     if missing:
@@ -163,13 +182,13 @@ def main(toolchain, out):
         abi_out.mkdir(parents=True)
         output = abi_out / SONAME
         command = [toolchain / (triple + '-clang++'), '-shared', '-fPIC', '-O2', '-Werror',
-                   '-std=c++11', '-fvisibility=hidden', '-ffunction-sections', '-fdata-sections',
+                   '-std=c++20', '-fvisibility=hidden', '-ffunction-sections', '-fdata-sections',
                    '-DFONGMI_STATIC_PLAYER=1', '-static-libstdc++', '-I' + str(prefix / 'include'),
                    '-Wl,-soname,' + SONAME, '-Wl,--version-script,' + str(version_map),
                    '-Wl,--no-undefined,--no-undefined-version,--gc-sections,--as-needed',
                    '-Wl,-Bsymbolic,-z,text,-z,max-page-size=16384', '-o', output,
                    *[source_dir / (name + '.cpp') for name in JNI_SOURCES],
-                   '-Wl,--start-group', *archives, '-Wl,--end-group',
+                   '-Wl,--start-group', *archives, '-Wl,--whole-archive', str(prefix / 'lib/libmpv-motion.a'), '-Wl,--no-whole-archive', '-Wl,--end-group',
                    *['-l' + name for name in sorted(system | {'log', 'dl', 'jnigraphics'})]]
         (reports / (abi + '-link.txt')).write_text(shlex.join(map(str, command)) + '\n')
         run(command)

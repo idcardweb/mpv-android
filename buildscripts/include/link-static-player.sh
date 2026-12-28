@@ -20,7 +20,7 @@ cp "$ndk/source.properties" "$out/ndk-source.properties"
 cp buildscripts/include/depinfo.sh "$out/dependency-versions.txt"
 {
     printf 'mpv-android=%s\n' "$(git rev-parse HEAD)"
-    for dep in mpv ffmpeg uavs3d dav1d libass libplacebo; do
+    for dep in mpv ffmpeg uavs3d dav1d libass libplacebo libaribcaption libxml2 libbluray fontconfig freetype2 fribidi harfbuzz unibreak libarchive bzip2 xz zstd libdvdread libdvdnav curl mbedtls libiconv; do
         revision=$(git -C "buildscripts/deps/$dep" rev-parse HEAD)
         printf '%s=%s\n' "$dep" "$revision"
     done
