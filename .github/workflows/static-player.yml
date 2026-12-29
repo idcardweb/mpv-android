@@ -44,12 +44,31 @@ jobs:
           "$RUNNER_TEMP/mpv-tools/bin/pip" install meson==1.12.1
           echo "$RUNNER_TEMP/mpv-tools/bin" >> "$GITHUB_PATH"
 
+      - name: Export cache identifiers
+        run: bash buildscripts/include/ci.sh export >> $GITHUB_ENV
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/mpv-android-static-base-cache/
+          key: fongmi-static-${{ env.CACHE_IDENTIFIER }}
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/mpv-android-static-libplacebo-cache/
+          key: fongmi-static-${{ env.LIBPLACEBO_CACHE_IDENTIFIER }}
       - name: Download and build static dependencies
+        env:
+          CACHE_MODE: folder
+          CACHE_FOLDER: ${{ runner.temp }}/mpv-android-static-base-cache
+          LIBPLACEBO_CACHE_FOLDER: ${{ runner.temp }}/mpv-android-static-libplacebo-cache
         run: |
+          mkdir -p "$RUNNER_TEMP/mpv-android-static-base-cache" "$RUNNER_TEMP/mpv-android-static-libplacebo-cache"
           chmod +x buildscripts/scripts/ffmpeg.sh buildscripts/scripts/mpv.sh
           bash buildscripts/include/ci.sh install
 
       - name: Link and verify ARM64 and ARM32 JNI libraries
+        env:
+          CACHE_MODE: folder
+          CACHE_FOLDER: ${{ runner.temp }}/mpv-android-static-base-cache
+          LIBPLACEBO_CACHE_FOLDER: ${{ runner.temp }}/mpv-android-static-libplacebo-cache
         run: bash buildscripts/include/ci.sh build
 
       - name: Upload verified single-library bundle
