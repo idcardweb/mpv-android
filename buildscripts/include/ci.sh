@@ -41,7 +41,7 @@ validate_libplacebo() {
         [[ -s "$installed/lib/libplacebo.a" && -s "$installed/lib/pkgconfig/libplacebo.pc" &&
            -s "$installed/include/libplacebo/config.h" &&
            -s "$installed/share/licenses/libplacebo/LICENSE" ]] || return 1
-        grep -Eq '^#define PL_HAVE_LCMS 1([[:space:]]|$)' "$installed/include/libplacebo/config.h"
+        grep -Eq '^#define PL_HAVE_LCMS 1([[:space:]]|$)' "$installed/include/libplacebo/config.h" || return 1
     done
 }
 fetch_prefix() {
@@ -57,7 +57,7 @@ fetch_prefix() {
 }
 build_prefix() {
     msg "Building the dependency prefix"
-    IN_CI=1 ./include/download-deps.sh all
+    IN_CI=1 ./include/download-deps.sh base
     for arch in $MPV_ANDROID_ARCHES; do ./buildall.sh --arch "$arch" --only-deps mpv-base; done
     validate_base_prefix
     if [[ ${CACHE_MODE:-} == folder && -n ${CACHE_FOLDER:-} && -d "$CACHE_FOLDER" && -w "$CACHE_FOLDER" ]]; then
@@ -99,7 +99,7 @@ export FFMPEG_GIT_COMMIT DAV1D_GIT_COMMIT LIBASS_GIT_COMMIT LIBPLACEBO_GIT_COMMI
 prefix_recipe_manifest=$(for recipe in buildall.sh include/*.sh include/*.py patches/*.patch scripts/*.sh; do
     [[ -f "$recipe" ]] || continue
     case "$recipe" in
-        include/ci.sh|scripts/libplacebo.sh|scripts/mpv.sh|scripts/ffmpeg.sh|scripts/mpv-android.sh|patches/mpv-android-vulkan-loader.patch) continue ;;
+        include/ci.sh|include/static-player.py|include/link-static-player.sh|scripts/libplacebo.sh|scripts/mpv.sh|scripts/mpv-android.sh|patches/mpv-android-vulkan-loader.patch) continue ;;
     esac
     sha256sum "$recipe" || exit 1
 done)

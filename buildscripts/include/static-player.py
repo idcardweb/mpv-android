@@ -47,125 +47,127 @@ def pkg_flags(prefix):
         pc = prefix / 'lib/pkgconfig' / (package + '.pc')
         if not pc.is_file():
             raise ValueError(f'Missing pkg-config file: {pc}')
-    tokens = shlex.split(capture(['pkg-config', '--static', '--libs', *packages], env=env))
-    # mpv.pc does not list the separately installed mpv-motion archive.
-    tokens.append("-lmpv-motion")
-    return tokens
+    return shlex.split(capture(['pkg-config', '--static', '--libs', *packages], env=env))
 
-def toolchain_resource_dirs(toolchain):
-    toolchain = Path(toolchain).resolve()
-    root = toolchain.parent / 'lib/clang'
-    versions = sorted(root.iterdir()) if root.is_dir() else []
-    return {(version / 'lib').resolve() for version in versions}
 
 def link_inputs(prefix, flags, toolchain, arch):
     root = prefix.resolve(strict=True)
-    libdir = (root / 'lib').resolve()
-    resource_dirs = toolchain_resource_dirs(toolchain)
+    libdir = (root / 'lib').resolve(strict=True)
+    toolchain = Path(toolchain).resolve()
+    ndk = toolchain.parent
+    triple = next(target for name, _, target, _, _ in ABIS if name == arch)
+    driver = toolchain / (triple + '-clang++')
+    abi_dir, rt_arch = {'armv7l': ('arm-linux-androideabi', 'arm'),
+                        'arm64': ('aarch64-linux-android', 'aarch64')}[arch]
+    syslib = (ndk / 'sysroot/usr/lib' / abi_dir).resolve()
+    api = syslib / '23'
+    resource = Path(capture([driver, '-print-resource-dir']).strip()).resolve()
+    if not resource.is_relative_to(ndk / 'lib/clang'):
+        raise ValueError(f'{arch}: unexpected Clang resource dir: {resource}')
+    runtime_dirs = (resource / 'lib/linux' / rt_arch, syslib, api)
+    runtime_names = {'libatomic.a', 'libunwind.a'}
+    driver_names = {'c++', 'c++_shared', 'c++_static', 'c++abi', 'stdc++', 'pthread', 'rt'}
     archives, system = [], set()
 
-    def add_ndk_runtime(name):
-        matches = sorted(p.resolve() for d in resource_dirs for p in d.rglob(name) if p.is_file())
-        if not matches:
-            raise ValueError(f'Missing NDK compiler runtime archive: {name}')
-        archive = matches[0]
-        with archive.open('rb') as stream:
-            if stream.read(8) != b'!<arch>\n':
-                raise ValueError(f'Invalid NDK runtime archive: {archive}')
-        if archive not in archives:
-            archives.append(archive)
+    def add_archive(path):
+        if path not in archives:
+            archives.append(path)
 
-    def map_runner(path):
-        text = str(path)
-        marker = '/buildscripts/prefix/'
-        if marker not in text:
-            return Path(path).resolve()
-        suffix = text.split(marker, 1)[1]
-        return (Path.cwd() / 'buildscripts/prefix' / suffix).resolve()
+    def add_prefix(path):
+        path = path.resolve(strict=True)
+        if not path.is_relative_to(libdir) or path.suffix != '.a':
+            raise ValueError(f'Not an application static archive: {path}')
+        with path.open('rb') as stream:
+            if stream.read(8) != bytes.fromhex('213c617263683e0a'):
+                raise ValueError(f'Invalid application archive: {path}')
+        add_archive(path)
 
-    def add_prefix_archive(path):
-        archive = Path(path).resolve(strict=True)
-        if not archive.is_relative_to(libdir) or archive.suffix != '.a':
-            raise ValueError(f'Archive outside Android prefix: {path}')
-        with archive.open('rb') as stream:
-            if stream.read(8) != b'!<arch>\n':
-                raise ValueError(f'Not a normal static archive: {path}')
-        if archive not in archives:
-            archives.append(archive)
+    def runtime(name):
+        reported = Path(capture([driver, '-print-file-name=' + name]).strip())
+        candidates = ([reported] if reported.is_absolute() else []) + [d / name for d in runtime_dirs]
+        for p in candidates:
+            if p.parent.resolve() in runtime_dirs and p.name == name and p.is_file():
+                # NDK .a files can be linker scripts. Let the target linker read them.
+                if p.resolve().is_relative_to(ndk):
+                    add_archive(p)
+                    return
+        raise ValueError(f'{arch}: {driver.name} cannot locate target {name}; result: {reported}')
 
-    system_paths = {'android','jnigraphics','mediandk','EGL','GLESv2','OpenSLES','log','c','m','dl','z'}
+    def candidates(raw):
+        path = Path(raw)
+        if not path.is_absolute() or '..' in path.parts:
+            raise ValueError(f'Expected absolute, normalized linker path: {raw}')
+        yield path.resolve()
+        # pkgconf can add the ABI prefix to an already-absolute NDK path.
+        # Peel only the current prefix (or the same repo/ABI's GitHub path).
+        parts = path.parts
+        runner = ('/', 'home', 'runner', 'work', 'mpv-android', 'mpv-android', 'buildscripts', 'prefix', arch)
+        for base in (root.parts, runner):
+            if parts[:len(base)] != base:
+                continue
+            tail = parts[len(base):]
+            yield root.joinpath(*tail).resolve()
+            for head in ((), ('usr', 'local')):
+                if tail[:len(head)] == head and tail[len(head):]:
+                    unrooted = Path('/', *tail[len(head):]).resolve()
+                    if unrooted.is_relative_to(ndk):
+                        yield unrooted
+        if parts[:4] == ('/', 'usr', 'local', 'lib'):
+            yield root.joinpath(*parts[1:]).resolve()
+
     for flag in flags:
         if flag.startswith('-L'):
-            raw = flag[2:]
-            candidate = map_runner(raw) if '/buildscripts/prefix/' in raw else Path(raw).resolve()
-            if not candidate.is_relative_to(libdir):
-                raise ValueError(f'Unexpected pkg-config search directory outside prefix: {flag}')
-        elif flag in ('-pthread','-lpthread','-lrt','-lc++','-lc++_shared','-lc++_static','-lc++abi','-lstdc++'):
+            dirs = set(candidates(flag[2:]))
+            if not (libdir in dirs or dirs.intersection(runtime_dirs)):
+                raise ValueError(f'{arch}: unexpected library search path: {flag}')
+        elif flag == '-pthread':
             continue
-        elif flag == '-framework' or flag.startswith('-Wl,'):
-            raise ValueError(f'Unsupported pkg-config linker flag: {flag}')
-        elif flag.startswith('-l:'):
-            name = flag[3:]
-            if name in ('libatomic.a','libunwind.a'):
-                add_ndk_runtime(name)
-            else:
-                add_prefix_archive(libdir / name)
         elif flag.startswith('-l'):
             name = flag[2:]
-            if name in ('atomic','unwind'):
-                add_ndk_runtime('lib' + name + '.a')
-            elif name == 'vulkan':
+            if name in driver_names:
                 continue
-            elif name in system_paths or name in SYSTEM:
+            if name == 'vulkan':
+                raise ValueError(f'{arch}: unexpected direct Vulkan dependency at API 23')
+            if name in SYSTEM:
                 system.add(name)
+            elif name in ('atomic', 'unwind') or name[1:] in runtime_names and name.startswith(':'):
+                runtime(name[1:] if name.startswith(':') else f'lib{name}.a')
+            elif re.fullmatch(r':[A-Za-z0-9_+.-]+\.a', name):
+                add_prefix(libdir / name[1:])
             elif re.fullmatch(r'[A-Za-z0-9_+.-]+', name):
-                add_prefix_archive(libdir / ('lib' + name + '.a'))
+                add_prefix(libdir / f'lib{name}.a')
             else:
-                raise ValueError(f'Unexpected pkg-config library: {flag}')
-        elif flag.startswith('/') and flag.endswith(('.a','.so')):
-            candidate = map_runner(flag) if '/buildscripts/prefix/' in flag else Path(flag).resolve()
-            if candidate.is_relative_to(libdir):
-                add_prefix_archive(candidate)
-            elif candidate.name in ('libatomic.a','libunwind.a') and any(candidate.is_relative_to(d) for d in resource_dirs):
-                add_ndk_runtime(candidate.name)
+                raise ValueError(f'{arch}: unsupported linker flag: {flag}')
+        elif flag.startswith('/'):
+            for path in candidates(flag):
+                if path.parent in runtime_dirs:
+                    match = re.fullmatch(r'lib(.+)\.(?:a|so)', path.name)
+                    if path.name in runtime_names:
+                        runtime(path.name)
+                        break
+                    if path.parent in (syslib, api) and match:
+                        name = match[1]
+                        if name in SYSTEM:
+                            system.add(name)
+                            break
+                        if name in driver_names:
+                            break
+                if path.is_relative_to(libdir) and path.is_file():
+                    add_prefix(path)
+                    break
             else:
-                ndk_bin = Path(toolchain).resolve()
-                sysroot = (ndk_bin.parent / 'sysroot/usr/lib' / ('arm-linux-androideabi' if arch == 'armv7l' else 'aarch64-linux-android') / '23').resolve()
-                # If sysroot absolute path has been prefixed by the repository root by pkgconf, peel only that exact prefix.
-                text = str(flag)
-                marker = '/buildscripts/prefix/'
-                fixed = None
-                if marker in text:
-                    tail = text.split(marker,1)[1]
-                    parts = tail.split('/')
-                    if len(parts) >= 2 and parts[0] in ('armv7l','arm64'):
-                        suffix = '/' + '/'.join(parts[1:])
-                        if '/sysroot/usr/lib/' in suffix:
-                            fixed = Path(ndk_bin.parent / suffix.lstrip('/')).resolve()
-                probe = fixed or candidate
-                if not probe.is_relative_to(sysroot):
-                    raise ValueError(f'Absolute library is outside selected Android API 23 sysroot: {flag}')
-                base = probe.name
-                if not base.startswith('lib') or not base.endswith(('.so','.a')):
-                    raise ValueError(f'Unexpected absolute system library: {flag}')
-                name = base[3:].rsplit('.',1)[0]
-                if name not in SYSTEM:
-                    raise ValueError(f'Unexpected absolute system library: {flag}')
-                system.add(name)
+                raise ValueError(f'{arch}: absolute library outside approved prefix/NDK inputs: {flag}')
         else:
-            raise ValueError(f'Unsupported pkg-config linker flag: {flag}')
+            raise ValueError(f'{arch}: unsupported linker flag: {flag}')
 
-    for name in ('mpv','mpv-motion','placebo','shaderc','ass','lua','iconv','charset','arcdav3a','ear','bz2','lzma','zstd','archive', *FFMPEG):
-        candidate = libdir / ('lib' + name + '.a')
-        if candidate.is_file():
-            add_prefix_archive(candidate)
-    required = {'libmpv.a','libmpv-motion.a','libplacebo.a','libshaderc.a','libass.a','liblua.a',
-                'libiconv.a','libcharset.a','libarcdav3a.a','libear.a','libbz2.a','liblzma.a','libzstd.a','libarchive.a',
-                *['lib' + lib + '.a' for lib in FFMPEG]}
-    missing = required - {p.name for p in archives}
-    if missing:
-        raise ValueError(f'Incomplete static dependency list: {sorted(missing)}')
+    # Explicit inputs independent of Meson's serialization into mpv.pc.
+    add_prefix(libdir / 'libmpv-motion.a')
+    required = {'mpv', 'placebo', 'shaderc', 'ass', 'lua', 'iconv', 'charset',
+                'arcdav3a', 'ear', 'bz2', 'lzma', 'zstd', 'archive', *FFMPEG}
+    for name in sorted(required):
+        add_prefix(libdir / f'lib{name}.a')
     return archives, system
+
 
 def verify(readelf, path, elfclass, machine, exports):
     header = capture([readelf, '-hW', path])
@@ -220,7 +222,11 @@ def main(toolchain, out):
     for arch, abi, triple, elfclass, machine in ABIS:
         prefix = Path('buildscripts/prefix', arch).resolve(strict=True)
         flags = pkg_flags(prefix)
-        archives, system = link_inputs(prefix, flags, toolchain, arch)
+        (reports / (abi + '-pkg-flags.txt')).write_text(shlex.join(flags) + '\n')
+        try:
+            archives, system = link_inputs(prefix, flags, toolchain, arch)
+        except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+            raise ValueError(f'{abi}: {exc}') from exc
         build = Path('buildscripts/deps/mpv', '_build_' + arch)
         config = (build / 'config.h').read_text()
         for feature in ('VULKAN', 'DOVI_METADATA_P81', 'LIBASS', 'LIBPLACEBO', 'LUA', 'LIBBLURAY'):

@@ -20,14 +20,14 @@ cp "$ndk/source.properties" "$out/ndk-source.properties"
 cp buildscripts/include/depinfo.sh "$out/dependency-versions.txt"
 {
     printf 'mpv-android=%s\n' "$(git rev-parse HEAD)"
-    for dep in mpv ffmpeg uavs3d dav1d libass libplacebo libaribcaption libxml2 libbluray fontconfig freetype2 fribidi harfbuzz unibreak libarchive bzip2 xz zstd libdvdread libdvdnav curl mbedtls libiconv; do
-        revision=$(git -C "buildscripts/deps/$dep" rev-parse HEAD)
-        printf '%s=%s\n' "$dep" "$revision"
-    done
+    revision=$(git -C buildscripts/deps/mpv rev-parse --verify HEAD)
+    printf 'mpv=%s\n' "$revision"
+    printf 'ffmpeg=%s\nuavs3d=%s\ndav1d=%s\nlibass=%s\nlibplacebo=%s\n' \
+        "$FFMPEG_GIT_COMMIT" "$v_ci_uavs3d" "$DAV1D_GIT_COMMIT" "$LIBASS_GIT_COMMIT" "$LIBPLACEBO_GIT_COMMIT"
     printf 'meson=%s\n' "$(meson --version)"
     clang --version
 } > "$out/source-revisions.txt"
 (
     cd "$out"
-    sha256sum jniLibs/*/libfongmi_player.so > SHA256SUMS
+    sha256sum jniLibs/armeabi-v7a/libfongmi_player.so jniLibs/arm64-v8a/libfongmi_player.so > SHA256SUMS
 )
