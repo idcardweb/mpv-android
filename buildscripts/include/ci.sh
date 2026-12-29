@@ -1,4 +1,5 @@
 #!/bin/bash -e
+set -Eeuo pipefail
 # Execute relative to this script, not the caller's working directory.
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 . ./include/depinfo.sh
@@ -44,7 +45,7 @@ validate_libplacebo() {
     done
 }
 fetch_prefix() {
-    [[ ${CACHE_MODE:-} == folder && -f "$CACHE_FOLDER/id.txt" &&
+    [[ ${CACHE_MODE:-} == folder && -n ${CACHE_FOLDER:-} && -d "${CACHE_FOLDER:-/nonexistent}" && -f "$CACHE_FOLDER/id.txt" &&
        $(cat "$CACHE_FOLDER/id.txt") == "$ci_cache_id" ]] || return 1
     if tar -xzf - -C prefix <"$CACHE_FOLDER/data.tgz" && validate_base_prefix; then
         msg "Restored base prefix ($ci_cache_id)"
@@ -59,7 +60,7 @@ build_prefix() {
     IN_CI=1 ./include/download-deps.sh all
     for arch in $MPV_ANDROID_ARCHES; do ./buildall.sh --arch "$arch" --only-deps mpv-base; done
     validate_base_prefix
-    if [[ ${CACHE_MODE:-} == folder && -w ${CACHE_FOLDER:-/nonexistent} ]]; then
+    if [[ ${CACHE_MODE:-} == folder && -n ${CACHE_FOLDER:-} && -d "$CACHE_FOLDER" && -w "$CACHE_FOLDER" ]]; then
         tar -czf - -C prefix . >"$CACHE_FOLDER/data.tgz"
         printf '%s\n' "$ci_cache_id" >"$CACHE_FOLDER/id.txt"
     fi
@@ -68,7 +69,7 @@ install_libplacebo() (
     local stage arch cache=${LIBPLACEBO_CACHE_FOLDER:-}
     stage=$(mktemp -d)
     trap 'rm -rf "$stage"' EXIT
-    if [[ ${CACHE_MODE:-} == folder && -n "$cache" && -f "$cache/id.txt" &&
+    if [[ ${CACHE_MODE:-} == folder && -n "$cache" && -d "$cache" && -f "$cache/id.txt" &&
           $(cat "$cache/id.txt") == "$libplacebo_cache_id" ]] &&
        tar -xzf - -C "$stage" <"$cache/data.tgz" && validate_libplacebo "$stage"; then
         msg 'Restored static libplacebo'
@@ -78,7 +79,7 @@ install_libplacebo() (
         IN_CI=1 ./include/download-deps.sh libplacebo
         for arch in $MPV_ANDROID_ARCHES; do LIBPLACEBO_DESTDIR="$stage/$arch" ./buildall.sh --arch "$arch" -n libplacebo; done
         validate_libplacebo "$stage"
-        if [[ ${CACHE_MODE:-} == folder && -n "$cache" && -w "$cache" ]]; then
+        if [[ ${CACHE_MODE:-} == folder && -n "$cache" && -d "$cache" && -w "$cache" ]]; then
             tar -czf - -C "$stage" . >"$cache/data.tgz"
             printf '%s\n' "$libplacebo_cache_id" >"$cache/id.txt"
         fi

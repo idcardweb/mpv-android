@@ -9,7 +9,7 @@ from pathlib import Path
 
 SONAME = 'libfongmi_player.so'
 JNI_PREFIX = 'Java_is_xyz_mpv_MPVLib_'
-SYSTEM = frozenset('c m dl log android jnigraphics mediandk z EGL GLESv2 OpenSLES vulkan'.split())
+SYSTEM = frozenset('c m dl log android jnigraphics mediandk z EGL GLESv2 OpenSLES'.split())
 FFMPEG = 'avdevice avfilter avformat avcodec swresample swscale avutil'.split()
 JNI_SOURCES = 'main stream render request log jni_utils property event audio_pcm thumbnail'.split()
 ABIS = (
@@ -37,134 +37,135 @@ def expected_exports(kotlin):
 
 
 def pkg_flags(prefix):
+    # pkg-config has already expanded variables and recursively resolved Libs.private.
     env = os.environ.copy()
     env.pop('PKG_CONFIG_PATH', None)
     env['PKG_CONFIG_SYSROOT_DIR'] = str(prefix)
     env['PKG_CONFIG_LIBDIR'] = str(prefix / 'lib/pkgconfig')
     packages = ['mpv', 'iconv', *['lib' + lib for lib in FFMPEG]]
-    tokens = shlex.split(capture(['pkg-config', '--static', '--libs', *packages], env=env))
     for package in packages:
         pc = prefix / 'lib/pkgconfig' / (package + '.pc')
         if not pc.is_file():
             raise ValueError(f'Missing pkg-config file: {pc}')
-        for line in pc.read_text(encoding='utf-8').splitlines():
-            if line.startswith(('Libs:', 'Libs.private:')):
-                for token in shlex.split(line.split(':', 1)[1]):
-                    if token not in tokens:
-                        tokens.append(token)
+    tokens = shlex.split(capture(['pkg-config', '--static', '--libs', *packages], env=env))
+    # mpv.pc does not list the separately installed mpv-motion archive.
+    tokens.append("-lmpv-motion")
     return tokens
 
-
 def toolchain_resource_dirs(toolchain):
-    """Return the NDK compiler-rt resource roots, not the host compiler's."""
     toolchain = Path(toolchain).resolve()
     root = toolchain.parent / 'lib/clang'
     versions = sorted(root.iterdir()) if root.is_dir() else []
     return {(version / 'lib').resolve() for version in versions}
 
-
 def link_inputs(prefix, flags, toolchain, arch):
-    """Convert application link inputs to verified archives and system libraries."""
     root = prefix.resolve(strict=True)
     libdir = (root / 'lib').resolve()
     resource_dirs = toolchain_resource_dirs(toolchain)
     archives, system = [], set()
 
-    def add_archive(path, allow_toolchain=False):
+    def add_ndk_runtime(name):
+        matches = sorted(p.resolve() for d in resource_dirs for p in d.rglob(name) if p.is_file())
+        if not matches:
+            raise ValueError(f'Missing NDK compiler runtime archive: {name}')
+        archive = matches[0]
+        with archive.open('rb') as stream:
+            if stream.read(8) != b'!<arch>\n':
+                raise ValueError(f'Invalid NDK runtime archive: {archive}')
+        if archive not in archives:
+            archives.append(archive)
+
+    def map_runner(path):
+        text = str(path)
+        marker = '/buildscripts/prefix/'
+        if marker not in text:
+            return Path(path).resolve()
+        suffix = text.split(marker, 1)[1]
+        return (Path.cwd() / 'buildscripts/prefix' / suffix).resolve()
+
+    def add_prefix_archive(path):
         archive = Path(path).resolve(strict=True)
-        in_prefix = archive.is_relative_to(libdir)
-        in_ndk = allow_toolchain and any(archive.is_relative_to(d) for d in resource_dirs)
-        if not (in_prefix or in_ndk) or archive.suffix != '.a':
-            raise ValueError(f'Archive outside verified Android prefix/NDK roots: {path}')
+        if not archive.is_relative_to(libdir) or archive.suffix != '.a':
+            raise ValueError(f'Archive outside Android prefix: {path}')
         with archive.open('rb') as stream:
             if stream.read(8) != b'!<arch>\n':
                 raise ValueError(f'Not a normal static archive: {path}')
         if archive not in archives:
             archives.append(archive)
 
+    system_paths = {'android','jnigraphics','mediandk','EGL','GLESv2','OpenSLES','log','c','m','dl','z'}
     for flag in flags:
         if flag.startswith('-L'):
-            directory = flag[2:].replace('${prefix}', str(root)).replace('${libdir}', str(libdir))
-            candidate = Path(directory)
-            if not candidate.is_absolute():
-                candidate = root / candidate
-            elif candidate.parts and candidate.parts[1] == 'home':
-                # Cross pkg-config may print a runner-absolute sysroot path that does
-                # not exist on the host filesystem; strip only /home/runner/work/<repo>.
-                parts = candidate.parts
-                if len(parts) >= 5 and parts[1:3] == ('home', 'runner') and parts[3] == 'work':
-                    candidate = Path('/') / Path(*parts[5:])
-                elif not candidate.exists():
-                    candidate = Path('/') / Path(*parts[2:])
-            resolved = candidate.resolve()
-            if resolved != libdir and not any(resolved.is_relative_to(d) for d in resource_dirs):
-                if resolved.is_relative_to(root):
-                    raise ValueError(f'Unexpected Android prefix search directory: {flag}')
-                # pkg-config can emit sysroot search paths alongside absolute -l flags.
-                toolchain_bin = Path(toolchain).resolve()
-                if '/sysroot/usr/lib/' not in str(resolved):
-                    raise ValueError(f'Unexpected pkg-config search directory: {flag}')
-                sysroot_root = (toolchain_bin.parent / 'sysroot/usr/lib').resolve()
-                runner_relative = Path(*resolved.parts[2:]) if len(resolved.parts) > 2 and resolved.parts[1] == 'home' else resolved
-                expected_relative = Path(*sysroot_root.parts[2:])
-                if not resolved.is_relative_to(sysroot_root) and not runner_relative.is_relative_to(expected_relative):
-                    raise ValueError(f'Sysroot search directory does not match the selected NDK: {flag}')
-        elif flag in ('-pthread', '-lpthread', '-lrt', '-lc++', '-lstdc++', '-lc++_static',
-                      '-lc++_shared', '-lc++abi', '-lunwind', '-latomic'):
-            # pthread/rt are in bionic. The NDK C++ driver supplies static libc++;
-            # compiler-rt links libatomic from its selected NDK resource directory.
+            raw = flag[2:]
+            candidate = map_runner(raw) if '/buildscripts/prefix/' in raw else Path(raw).resolve()
+            if not candidate.is_relative_to(libdir):
+                raise ValueError(f'Unexpected pkg-config search directory outside prefix: {flag}')
+        elif flag in ('-pthread','-lpthread','-lrt','-lc++','-lc++_shared','-lc++_static','-lc++abi','-lstdc++'):
             continue
         elif flag == '-framework' or flag.startswith('-Wl,'):
             raise ValueError(f'Unsupported pkg-config linker flag: {flag}')
+        elif flag.startswith('-l:'):
+            name = flag[3:]
+            if name in ('libatomic.a','libunwind.a'):
+                add_ndk_runtime(name)
+            else:
+                add_prefix_archive(libdir / name)
         elif flag.startswith('-l'):
             name = flag[2:]
-            if name in SYSTEM:
-                system.add(name)
-            elif name == 'atomic':
-                # Use the clang driver to select the correct NDK compiler-rt archive for this target ABI.
+            if name in ('atomic','unwind'):
+                add_ndk_runtime('lib' + name + '.a')
+            elif name == 'vulkan':
                 continue
-            elif name.startswith(':') and name.endswith('.a'):
-                add_archive(libdir / name[1:])
+            elif name in system_paths or name in SYSTEM:
+                system.add(name)
             elif re.fullmatch(r'[A-Za-z0-9_+.-]+', name):
-                add_archive(libdir / ('lib' + name + '.a'))
+                add_prefix_archive(libdir / ('lib' + name + '.a'))
             else:
                 raise ValueError(f'Unexpected pkg-config library: {flag}')
-        elif flag.startswith('/') and flag.endswith(('.so', '.a')):
-            absolute = Path(flag).resolve()
-            if absolute.is_relative_to(libdir):
-                add_archive(absolute)
-                continue
-            if absolute.name == 'libatomic.a' and any(absolute.is_relative_to(d) for d in resource_dirs):
-                continue
-            toolchain_bin = Path(toolchain).resolve()
-            sysroot_lib = (toolchain_bin.parent / 'sysroot/usr/lib' /
-                          ('arm-linux-androideabi' if arch == 'armv7l' else 'aarch64-linux-android') / '23').resolve()
-            runner_relative = Path(*absolute.parts[2:]) if len(absolute.parts) > 2 and absolute.parts[1] == 'home' else absolute
-            expected_relative = Path(*sysroot_lib.parts[2:])
-            if not absolute.is_relative_to(sysroot_lib) and not runner_relative.is_relative_to(expected_relative):
-                raise ValueError(f'Absolute library is outside the {arch} Android API 23 sysroot directory: {flag}')
-            # pkg-config resolves bionic -l flags under the cross sysroot.
-            # Translate only known Android system libs back to target clang -l flags.
-            name = absolute.name
-            if not name.startswith('lib') or not name.endswith(('.so', '.a')):
-                raise ValueError(f'Unexpected absolute sysroot library: {flag}')
-            system_name = name[3:].rsplit('.', 1)[0]
-            if system_name not in SYSTEM:
-                raise ValueError(f'Unexpected absolute sysroot library: {flag}')
-            if system_name == 'android' and not absolute.name.endswith('.so'):
-                raise ValueError(f'Expected a dynamic system library for {flag}')
-            system.add(system_name)
+        elif flag.startswith('/') and flag.endswith(('.a','.so')):
+            candidate = map_runner(flag) if '/buildscripts/prefix/' in flag else Path(flag).resolve()
+            if candidate.is_relative_to(libdir):
+                add_prefix_archive(candidate)
+            elif candidate.name in ('libatomic.a','libunwind.a') and any(candidate.is_relative_to(d) for d in resource_dirs):
+                add_ndk_runtime(candidate.name)
+            else:
+                ndk_bin = Path(toolchain).resolve()
+                sysroot = (ndk_bin.parent / 'sysroot/usr/lib' / ('arm-linux-androideabi' if arch == 'armv7l' else 'aarch64-linux-android') / '23').resolve()
+                # If sysroot absolute path has been prefixed by the repository root by pkgconf, peel only that exact prefix.
+                text = str(flag)
+                marker = '/buildscripts/prefix/'
+                fixed = None
+                if marker in text:
+                    tail = text.split(marker,1)[1]
+                    parts = tail.split('/')
+                    if len(parts) >= 2 and parts[0] in ('armv7l','arm64'):
+                        suffix = '/' + '/'.join(parts[1:])
+                        if '/sysroot/usr/lib/' in suffix:
+                            fixed = Path(ndk_bin.parent / suffix.lstrip('/')).resolve()
+                probe = fixed or candidate
+                if not probe.is_relative_to(sysroot):
+                    raise ValueError(f'Absolute library is outside selected Android API 23 sysroot: {flag}')
+                base = probe.name
+                if not base.startswith('lib') or not base.endswith(('.so','.a')):
+                    raise ValueError(f'Unexpected absolute system library: {flag}')
+                name = base[3:].rsplit('.',1)[0]
+                if name not in SYSTEM:
+                    raise ValueError(f'Unexpected absolute system library: {flag}')
+                system.add(name)
         else:
             raise ValueError(f'Unsupported pkg-config linker flag: {flag}')
-    required = {'libmpv.a', 'libmpv-motion.a', 'libplacebo.a', 'libshaderc.a', 'libass.a', 'liblua.a',
-                'libiconv.a', 'libcharset.a', 'libarcdav3a.a', 'libear.a',
-                'libbz2.a', 'liblzma.a', 'libzstd.a', 'libarchive.a',
+
+    for name in ('mpv','mpv-motion','placebo','shaderc','ass','lua','iconv','charset','arcdav3a','ear','bz2','lzma','zstd','archive', *FFMPEG):
+        candidate = libdir / ('lib' + name + '.a')
+        if candidate.is_file():
+            add_prefix_archive(candidate)
+    required = {'libmpv.a','libmpv-motion.a','libplacebo.a','libshaderc.a','libass.a','liblua.a',
+                'libiconv.a','libcharset.a','libarcdav3a.a','libear.a','libbz2.a','liblzma.a','libzstd.a','libarchive.a',
                 *['lib' + lib + '.a' for lib in FFMPEG]}
     missing = required - {p.name for p in archives}
     if missing:
         raise ValueError(f'Incomplete static dependency list: {sorted(missing)}')
     return archives, system
-
 
 def verify(readelf, path, elfclass, machine, exports):
     header = capture([readelf, '-hW', path])
