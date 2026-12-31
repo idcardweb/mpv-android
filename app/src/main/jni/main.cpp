@@ -3,6 +3,8 @@
 #include <string.h>
 #include <locale.h>
 #include <atomic>
+#include <condition_variable>
+#include <chrono>
 #include <future>
 #include <string>
 #include <utility>
@@ -39,6 +41,8 @@ std::atomic<mpv_handle *> g_mpv(NULL);
 std::atomic<bool> g_event_thread_started(false);
 std::atomic<bool> g_shutdown_requested(false);
 std::atomic<bool> g_force_shutdown(false);
+std::atomic<bool> g_shutdown_complete(true);
+std::condition_variable g_shutdown_condition;
 std::mutex g_mpv_mutex;
 
 static pthread_t event_thread_id;
@@ -105,8 +109,9 @@ static bool prepare_environment(JNIEnv *env, jobject appctx) {
 }
 
 jni_func(void, create, jobject appctx) {
-    std::lock_guard<std::mutex> lock(g_mpv_mutex);
-    if (g_shutdown_requested) {
+    std::unique_lock<std::mutex> lock(g_mpv_mutex);
+    if (g_shutdown_requested || !g_shutdown_complete) {
+        ALOGE("native create refused: previous shutdown is incomplete");
         throw_java_exception(env, "mpv shutdown is still in progress");
         return;
     }
@@ -152,6 +157,8 @@ jni_func(void, init) {
         throw_java_exception(env, "mpv is not created");
         return;
     }
+    g_shutdown_complete = false;
+    ALOGI("native init: shutdown completion reset");
 
     int result = mpv_initialize(g_mpv);
     if (result < 0) {
@@ -184,20 +191,42 @@ jni_func(void, init) {
 }
 
 jni_func(jint, destroy) {
-    std::lock_guard<std::mutex> lock(g_mpv_mutex);
+    std::unique_lock<std::mutex> lock(g_mpv_mutex);
     mpv_handle *context = g_mpv.load();
     if (!context) {
         ALOGV("mpv destroy called but it's already destroyed");
+        g_shutdown_complete = true;
         return MPV_ERROR_SUCCESS;
     }
 
     if (!g_event_thread_started) {
+        ALOGW("native destroy: no event thread; forcing context destruction");
         destroy_mpv_context();
         release_requests(env);
+        g_shutdown_complete = true;
+        g_shutdown_condition.notify_all();
         return MPV_ERROR_SUCCESS;
     }
 
-    return enqueue_shutdown(env);
+    g_shutdown_complete = false;
+    ALOGI("native destroy: requesting shutdown");
+    int result = enqueue_shutdown(env);
+    lock.unlock();
+    if (result < 0)
+        return result;
+
+    // Do not let Java rebuild while the native event thread and mpv context
+    // are still alive. The event thread performs the actual mpv destruction.
+    std::unique_lock<std::mutex> completion_lock(g_mpv_mutex);
+    const bool complete = g_shutdown_condition.wait_for(
+        completion_lock, std::chrono::seconds(35),
+        [] { return g_shutdown_complete.load(); });
+    if (!complete) {
+        ALOGE("native destroy: shutdown did not complete within 35 seconds");
+        return MPV_ERROR_GENERIC;
+    }
+    ALOGI("native destroy: shutdown fully completed");
+    return MPV_ERROR_SUCCESS;
 }
 
 static int run_command(JNIEnv *env, jobjectArray jarray, uint64_t request_id,

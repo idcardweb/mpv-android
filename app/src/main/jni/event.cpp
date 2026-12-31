@@ -91,6 +91,7 @@ static void clearJavaCallbackException(JNIEnv *env)
 
 static void finishShutdown(JNIEnv *env, bool force)
 {
+    ALOGI("native shutdown: begin force=%d", force ? 1 : 0);
     {
         std::lock_guard<std::mutex> lock(g_mpv_mutex);
         mpv_handle *context = g_mpv.exchange(NULL);
@@ -104,7 +105,10 @@ static void finishShutdown(JNIEnv *env, bool force)
         g_force_shutdown = false;
         g_event_thread_started = false;
         g_shutdown_requested = false;
+        g_shutdown_complete = true;
     }
+    g_shutdown_condition.notify_all();
+    ALOGI("native shutdown: mpv context and event state destroyed");
     sendEventToJava(env, MPV_EVENT_SHUTDOWN);
     clearJavaCallbackException(env);
 }
@@ -169,6 +173,7 @@ void *event_thread(void *arg)
     }
 
 done:
+    ALOGI("native event thread exited");
     vm->DetachCurrentThread();
 
     return NULL;
