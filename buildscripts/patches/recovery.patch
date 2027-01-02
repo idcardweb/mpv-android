@@ -1,0 +1,75 @@
+--- a/libavcodec/mediacodec_wrapper.c
++++ b/libavcodec/mediacodec_wrapper.c
+@@ -30,6 +30,7 @@
+ #include "libavutil/avassert.h"
+ #include "libavutil/mem.h"
+ #include "libavutil/avstring.h"
++#include "libavutil/time.h"
+ 
+ #include "avcodec.h"
+ #include "ffjni.h"
+@@ -2553,7 +2554,11 @@
+ static ssize_t mediacodec_ndk_dequeueInputBuffer(FFAMediaCodec* ctx, int64_t timeoutUs)
+ {
+     FFAMediaCodecNdk *codec = (FFAMediaCodecNdk *)ctx;
+-    return AMediaCodec_dequeueInputBuffer(codec->impl, timeoutUs);
++    int64_t begin = av_gettime_relative();
++    av_log(codec, AV_LOG_INFO, "fongmi_mc ndk_input_call timeout=%"PRId64"\n", timeoutUs);
++    ssize_t ret = AMediaCodec_dequeueInputBuffer(codec->impl, timeoutUs);
++    av_log(codec, AV_LOG_INFO, "fongmi_mc ndk_input_return ret=%zd elapsed_us=%"PRId64"\n", ret, av_gettime_relative()-begin);
++    return ret;
+ }
+ 
+ static int mediacodec_ndk_queueInputBuffer(FFAMediaCodec *ctx, size_t idx,
+--- a/libavcodec/mediacodecdec_common.c
++++ b/libavcodec/mediacodecdec_common.c
+@@ -104,6 +104,7 @@
+ 
+ #define INPUT_DEQUEUE_TIMEOUT_US 8000
+ #define OUTPUT_DEQUEUE_TIMEOUT_US 8000
++#define FONGMI_MC_STALL_TIMEOUT_US 5000000
+ 
+ /* CTA-861.3 HDR Static Metadata Type 1. All 16-bit fields are little-endian. */
+ enum {
+@@ -1685,6 +1686,7 @@
+     FFAMediaCodecBufferInfo info = { 0 };
+     int status;
+     int64_t output_dequeue_timeout_us = OUTPUT_DEQUEUE_TIMEOUT_US;
++    int64_t fongmi_stall_begin = 0;
+     /* Give a decoder without output time to make progress before feeding it
+      * beyond the retained packet history. */
+     const bool audio_needs_output =
+--- a/libavcodec/mediacodecdec.c
++++ b/libavcodec/mediacodecdec.c
+@@ -1197,7 +1197,13 @@
+     /* feed decoder */
+     int64_t deadline = s->dovi_fel_layer ? av_gettime_relative() + 500000 : 0;
+     int64_t audio_deadline = 0;
++    int64_t fongmi_no_progress_since = 0;
++    int fongmi_no_progress_loops = 0;
+     while (1) {
++        if (fongmi_no_progress_since && av_gettime_relative() - fongmi_no_progress_since >= 5000000) {
++            av_log(avctx, AV_LOG_ERROR, "MediaCodec stalled: no input/output progress for 5 seconds (%d loops)\n", fongmi_no_progress_loops);
++            return AVERROR(ETIMEDOUT);
++        }
+         if (deadline && av_gettime_relative() >= deadline) {
+             av_log(avctx, AV_LOG_ERROR, "Profile 7 FEL MediaCodec stalled\n");
+             return AVERROR(ETIMEDOUT);
+@@ -1206,6 +1212,8 @@
+             /* poll for input space */
+             index = ff_AMediaCodec_dequeueInputBuffer(s->ctx->codec, 0);
+             if (index < 0) {
++                if (!fongmi_no_progress_since) fongmi_no_progress_since = av_gettime_relative();
++                fongmi_no_progress_loops++;
+                 /* no space, block for an output frame to appear */
+                 ret = ff_mediacodec_dec_receive(avctx, s->ctx, frame, true);
+                 /* Try again if both input port and output port return EAGAIN.
+@@ -1231,6 +1239,8 @@
+                 return ret;
+             }
+             s->ctx->current_input_buffer = index;
++            fongmi_no_progress_since = 0;
++            fongmi_no_progress_loops = 0;
+             audio_deadline = 0;
+         }
+ 
