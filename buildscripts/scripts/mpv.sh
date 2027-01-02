@@ -34,6 +34,14 @@ if grep -Eq 'fongmi_filter pin_read|fongmi_decoder (read_frame|graph_run)|fongmi
         filters/filter.c filters/f_decoder_wrapper.c player/video.c; then
     echo "Unexpected high-frequency trace in mpv source" >&2; exit 1
 fi
+# Optional at runtime (debug only); source must be complete on both ABI passes.
+video_progress_patch="$DIR/patches/mpv-video-progress-v12.patch"
+test -s "$video_progress_patch" || { echo "Missing $video_progress_patch" >&2; exit 1; }
+if [[ ! -f common/fongmi_video_progress.h ]]; then
+    patch --batch --dry-run --forward --fuzz=0 -p1 < "$video_progress_patch"
+    patch --batch --forward --fuzz=0 -p1 < "$video_progress_patch"
+fi
+patch --batch --dry-run -R --fuzz=0 -p1 < "$video_progress_patch" > /dev/null
 iconv_dep="iconv = declare_dependency(compile_args: ['-I$prefix_dir/include'], link_args: ['$prefix_dir/lib/libiconv.a', '$prefix_dir/lib/libcharset.a'])"
 ${SED:-sed} -i.bak \
     -e "/^iconv = dependency('iconv', required: get_option('iconv'))$/c\\$iconv_dep" \
