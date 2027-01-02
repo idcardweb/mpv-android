@@ -14,28 +14,23 @@ else
 fi
 
 mkdir -p _build$ndk_suffix
-# Apply the MediaCodec recovery patch to the pinned FFmpeg checkout.
-ffmpeg_recovery_patch="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/patches/mediacodec-recovery-v11.patch"
-if [[ ! -f "$ffmpeg_recovery_patch" ]]; then echo "Missing required FFmpeg recovery patch: $ffmpeg_recovery_patch" >&2; exit 1; fi
-# The cache/worktree may already contain this combined patch. Use the
-# actual recovery function as the idempotence marker; the old v9 log text
-# is intentionally not present in v11.
-if ! grep -q 'fongmi_check_no_progress' libavcodec/mediacodecdec.c; then
-    patch --batch --forward -p1 < "$ffmpeg_recovery_patch"
-fi
-# mediacodec-recovery-v11.patch is a single combined patch. It already
-# contains the v5 call tracing plus the persistent recovery logic. Do not
-# apply the old v5 patch separately: both patches touch the same FFmpeg
-# hunks and applying both causes rejects or silently ignored hunks.
-if ! grep -q 'fongmi_mc output_call' libavcodec/mediacodec_wrapper.c; then
-    echo "FFmpeg v11 combined patch did not install the v5 trace marker" >&2
-    exit 1
+# Keep v11 recovery semantics, without the v5 per-call trace.
+patch_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/patches"
+ffmpeg_recovery_patch="$patch_dir/mediacodec-recovery-v12-quiet.patch"
+test -f "$ffmpeg_recovery_patch" || { echo "Missing $ffmpeg_recovery_patch" >&2; exit 1; }
+if grep -q 'fongmi_mc output_call' libavcodec/mediacodec_wrapper.c; then
+    # Reject unknown traced states instead of trying partially to patch them.
+    old_patch="$patch_dir/mediacodec-recovery-v11.patch"
+    patch --batch --dry-run -R --fuzz=0 -p1 < "$old_patch"
+    patch --batch -R --fuzz=0 -p1 < "$old_patch"
 fi
 if ! grep -q 'fongmi_check_no_progress' libavcodec/mediacodecdec.c; then
-    echo "FFmpeg v11 combined patch did not install recovery logic" >&2
-    exit 1
+    patch --batch --forward --fuzz=0 -p1 < "$ffmpeg_recovery_patch"
 fi
-
+patch --batch --dry-run -R --fuzz=0 -p1 < "$ffmpeg_recovery_patch" > /dev/null
+if grep -q 'fongmi_mc ' libavcodec/{mediacodecdec,mediacodecdec_common,mediacodec_wrapper}.c; then
+    echo "Unexpected MediaCodec trace in FFmpeg source" >&2; exit 1
+fi
 cd _build$ndk_suffix
 
 cpu=armv7-a

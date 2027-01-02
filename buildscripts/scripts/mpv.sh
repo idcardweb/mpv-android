@@ -13,7 +13,8 @@ apply_dependency_patch mpv . "$DIR/patches/mpv-android-vulkan-loader.patch"
 # Reapply the cumulative shutdown trace first. main.cpp references these
 # symbols, so the cumulative patch must be present before JNI linking.
 mpv_base_trace_patch="$DIR/patches/mpv-android-shutdown-trace-v3.patch"
-if [[ -f "$mpv_base_trace_patch" ]] && ! grep -q 'fongmi_reset_core_shutdown_trace' player/client.c; then
+test -f "$mpv_base_trace_patch" || { echo "Missing $mpv_base_trace_patch" >&2; exit 1; }
+if ! grep -q 'fongmi_reset_core_shutdown_trace' player/client.c; then
     patch -p1 < "$mpv_base_trace_patch"
 fi
 mpv_failure_patch="$DIR/patches/mpv-decoder-failure-v11.patch"
@@ -24,8 +25,14 @@ if ! grep -q 'decoder receive failed' filters/f_decoder_wrapper.c; then
     patch --batch --forward -p1 < "$mpv_failure_patch"
 fi
 mpv_trace_patch="$DIR/patches/mpv-shutdown-trace-v10.patch"
-if [[ -f "$mpv_trace_patch" ]] && ! grep -q 'fongmi_filter pin_read_begin' filters/filter.c; then
-    patch -p1 < "$mpv_trace_patch"
+# Cumulative stage counters stay; drop the high-frequency v10 pin logs.
+if grep -q 'fongmi_filter pin_read_begin' filters/filter.c; then
+    patch --batch --dry-run -R --fuzz=0 -p1 < "$mpv_trace_patch"
+    patch --batch -R --fuzz=0 -p1 < "$mpv_trace_patch"
+fi
+if grep -Eq 'fongmi_filter pin_read|fongmi_decoder (read_frame|graph_run)|fongmi_video vo_pin_read' \
+        filters/filter.c filters/f_decoder_wrapper.c player/video.c; then
+    echo "Unexpected high-frequency trace in mpv source" >&2; exit 1
 fi
 iconv_dep="iconv = declare_dependency(compile_args: ['-I$prefix_dir/include'], link_args: ['$prefix_dir/lib/libiconv.a', '$prefix_dir/lib/libcharset.a'])"
 ${SED:-sed} -i.bak \
