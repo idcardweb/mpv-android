@@ -17,8 +17,11 @@ mkdir -p _build$ndk_suffix
 # Apply the MediaCodec recovery patch to the pinned FFmpeg checkout.
 ffmpeg_recovery_patch="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/patches/mediacodec-recovery-v11.patch"
 if [[ ! -f "$ffmpeg_recovery_patch" ]]; then echo "Missing required FFmpeg recovery patch: $ffmpeg_recovery_patch" >&2; exit 1; fi
-if ! grep -q 'MediaCodec stalled: no input/output progress' libavcodec/mediacodecdec.c; then
-    patch -p1 < "$ffmpeg_recovery_patch"
+# The cache/worktree may already contain this combined patch. Use the
+# actual recovery function as the idempotence marker; the old v9 log text
+# is intentionally not present in v11.
+if ! grep -q 'fongmi_check_no_progress' libavcodec/mediacodecdec.c; then
+    patch --batch --forward -p1 < "$ffmpeg_recovery_patch"
 fi
 # mediacodec-recovery-v11.patch is a single combined patch. It already
 # contains the v5 call tracing plus the persistent recovery logic. Do not
