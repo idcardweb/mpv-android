@@ -1,0 +1,16 @@
+--- a/filters/f_decoder_wrapper.c
++++ b/filters/f_decoder_wrapper.c
+@@ -1963,6 +1963,13 @@
+         state->packets_sent = true;
+         demux_packet_pool_push(f->packet_pool, pkt);
+         mp_filter_internal_mark_progress(f);
++    } else if (ret_recv < 0) {
++        // A persistent MediaCodec stall is a terminal decoder error. Do not
++        // swallow it as progress: failing the filter lets mpv leave the
++        // video wait, complete quit, and release the native session.
++        MP_ERR(f, "decoder receive failed (%d); failing decoder filter\n", ret_recv);
++        mp_filter_internal_mark_failed(f);
++        return;
+     } else {
+         // Decoding error, or hwdec fallback recovery. Just try again.
+         mp_filter_internal_mark_progress(f);

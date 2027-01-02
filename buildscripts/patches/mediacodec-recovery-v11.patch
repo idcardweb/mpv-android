@@ -1,0 +1,91 @@
+--- a/libavcodec/mediacodecdec.c
++++ b/libavcodec/mediacodecdec.c
+@@ -81,6 +81,9 @@
+     int dovi_sink_support;
+     int dovi_gpu_mapping_support;
+     int dovi_fel_layer;
++    // Persistent watchdog state: receive_frame() may be re-entered after EAGAIN.
++    unsigned fongmi_no_progress_calls;
++    int64_t fongmi_no_progress_since_us;
+ 
+ #if CONFIG_HEVC_MEDIACODEC_DECODER
+     int dovi_el_waiting_for_keyframe;
+@@ -1152,6 +1155,36 @@
+ }
+ #endif
+ 
++static int fongmi_check_no_progress(AVCodecContext *avctx, MediaCodecContext *s)
++{
++    if (avctx->codec_type != AVMEDIA_TYPE_VIDEO || !s->ctx || s->ctx->draining)
++        return 0;
++    if (s->ctx->current_input_buffer >= 0) {
++        s->fongmi_no_progress_calls = 0;
++        s->fongmi_no_progress_since_us = 0;
++        return 0;
++    }
++    int64_t now = av_gettime_relative();
++    if (!s->fongmi_no_progress_since_us)
++        s->fongmi_no_progress_since_us = now;
++    s->fongmi_no_progress_calls++;
++    if ((s->fongmi_no_progress_calls % 250) == 0)
++        av_log(avctx, AV_LOG_WARNING,
++               "MediaCodec no-progress calls=%u elapsed_us=%"PRId64" input_index=%zd buffered=%d\n",
++               s->fongmi_no_progress_calls,
++               now - s->fongmi_no_progress_since_us,
++               s->ctx->current_input_buffer, s->buffered_pkt.size);
++    if (now - s->fongmi_no_progress_since_us >= 5000000) {
++        av_log(avctx, AV_LOG_ERROR,
++               "MediaCodec stalled: forcing decoder error after %u no-progress calls\n",
++               s->fongmi_no_progress_calls);
++        s->fongmi_no_progress_calls = 0;
++        s->fongmi_no_progress_since_us = 0;
++        return AVERROR(ETIMEDOUT);
++    }
++    return 0;
++}
++
+ static int mediacodec_receive_frame(AVCodecContext *avctx, AVFrame *frame)
+ {
+     MediaCodecContext *s = avctx->priv_data;
+@@ -1191,13 +1224,22 @@
+ 
+     /* poll for new frame */
+     ret = ff_mediacodec_dec_receive(avctx, s->ctx, frame, false);
+-    if (ret != AVERROR(EAGAIN))
++    if (ret != AVERROR(EAGAIN)) {
++        s->fongmi_no_progress_calls = 0;
++        s->fongmi_no_progress_since_us = 0;
++        return ret;
++    }
++    ret = fongmi_check_no_progress(avctx, s);
++    if (ret < 0)
+         return ret;
+ 
+     /* feed decoder */
+     int64_t deadline = s->dovi_fel_layer ? av_gettime_relative() + 500000 : 0;
+     int64_t audio_deadline = 0;
+     while (1) {
++        ret = fongmi_check_no_progress(avctx, s);
++        if (ret < 0)
++            return ret;
+         if (deadline && av_gettime_relative() >= deadline) {
+             av_log(avctx, AV_LOG_ERROR, "Profile 7 FEL MediaCodec stalled\n");
+             return AVERROR(ETIMEDOUT);
+@@ -1231,6 +1273,8 @@
+                 return ret;
+             }
+             s->ctx->current_input_buffer = index;
++            s->fongmi_no_progress_calls = 0;
++            s->fongmi_no_progress_since_us = 0;
+             audio_deadline = 0;
+         }
+ 
+@@ -1239,6 +1283,8 @@
+             ret = ff_mediacodec_dec_send(avctx, s->ctx, &s->buffered_pkt,
+                                          frame_props, false);
+             if (ret >= 0) {
++                s->fongmi_no_progress_calls = 0;
++                s->fongmi_no_progress_since_us = 0;
+                 s->buffered_pkt.size -= ret;
+                 s->buffered_pkt.data += ret;
+                 if (s->buffered_pkt.size <= 0) {
