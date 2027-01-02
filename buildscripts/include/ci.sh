@@ -99,7 +99,7 @@ export FFMPEG_GIT_COMMIT DAV1D_GIT_COMMIT LIBASS_GIT_COMMIT LIBPLACEBO_GIT_COMMI
 prefix_recipe_manifest=$(for recipe in buildall.sh include/*.sh include/*.py patches/*.patch scripts/*.sh; do
     [[ -f "$recipe" ]] || continue
     case "$recipe" in
-        include/ci.sh|include/static-player.py|include/link-static-player.sh|scripts/libplacebo.sh|scripts/mpv.sh|scripts/mpv-android.sh|patches/mpv-android-vulkan-loader.patch) continue ;;
+        include/ci.sh|include/static-player.py|include/link-static-player.sh|scripts/libplacebo.sh|scripts/mpv.sh|scripts/mpv-android.sh|patches/mpv-android-vulkan-loader.patch|patches/mpv-android-shutdown-trace-v3.patch) continue ;;
     esac
     sha256sum "$recipe" || exit 1
 done)
