@@ -1,0 +1,75 @@
+--- a/player/client.c
++++ b/player/client.c
+@@ -598,8 +598,29 @@
+ 
+ // Can be called on the core thread only. Idempotent.
+ // Also happens to take care of shutting down any async work.
++// Android single-JNI shutdown diagnostics. No libmpv calls or locks when sampled.
++static atomic_uint fongmi_shutdown_trace;
++void fongmi_reset_core_shutdown_trace(void);
++unsigned fongmi_get_core_shutdown_trace(void);
++
++void fongmi_reset_core_shutdown_trace(void)
++{
++    atomic_store_explicit(&fongmi_shutdown_trace, 0, memory_order_relaxed);
++}
++
++unsigned fongmi_get_core_shutdown_trace(void)
++{
++    return atomic_load_explicit(&fongmi_shutdown_trace, memory_order_relaxed);
++}
++
++static void fongmi_mark_shutdown(unsigned flags)
++{
++    atomic_fetch_or_explicit(&fongmi_shutdown_trace, flags, memory_order_relaxed);
++}
++
+ void mp_shutdown_clients(struct MPContext *mpctx)
+ {
++    fongmi_mark_shutdown(1u << 22);
+     struct mp_client_api *clients = mpctx->clients;
+ 
+     // Forcefully abort async work after 2 seconds of waiting.
+@@ -627,6 +648,7 @@
+         }
+ 
+         mp_client_broadcast_event(mpctx, MPV_EVENT_SHUTDOWN, NULL);
++        fongmi_mark_shutdown(1u << 23);
+         mp_wait_events(mpctx);
+ 
+         mp_mutex_lock(&clients->lock);
+@@ -1287,11 +1309,14 @@
+     struct mp_cmd *cmd;
+     struct mpv_handle *reply_ctx;
+     uint64_t userdata;
++    bool trace_quit;
+ };
+ 
+ static void async_cmd_complete(struct mp_cmd_ctx *cmd)
+ {
+     struct async_cmd_request *req = cmd->on_completion_priv;
++    if (req->trace_quit)
++        fongmi_mark_shutdown(1u << 20);
+ 
+     struct mpv_event_command *data = talloc_zero(NULL, struct mpv_event_command);
+     data->result = cmd->result;
+@@ -1304,7 +1329,8 @@
+         .error = cmd->success ? 0 : MPV_ERROR_COMMAND,
+     };
+     send_reply(req->reply_ctx, req->userdata, &reply);
+-
++    if (req->trace_quit)
++        fongmi_mark_shutdown(1u << 21);
+     talloc_free(req);
+ }
+ 
+@@ -1313,6 +1339,9 @@
+     struct async_cmd_request *req = data;
+ 
+     struct mp_cmd *cmd = req->cmd;
++    req->trace_quit = req->userdata == UINT64_MAX && strcmp(cmd->def->name, "quit") == 0;
++    if (req->trace_quit)
++        fongmi_mark_shutdown(1u << 19);
+     ta_set_parent(cmd, NULL);
+     req->cmd = NULL;
+ 
