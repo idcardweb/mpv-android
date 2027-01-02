@@ -16,6 +16,10 @@
 
 extern "C" {
     #include <libavcodec/jni.h>
+#ifdef FONGMI_STATIC_PLAYER
+    void fongmi_reset_core_shutdown_trace(void);
+    unsigned fongmi_get_core_shutdown_trace(void);
+#endif
 }
 
 #include "log.h"
@@ -162,6 +166,9 @@ jni_func(void, init) {
     }
     g_shutdown_complete = false;
     g_shutdown_trace.store(0, std::memory_order_relaxed);
+#ifdef FONGMI_STATIC_PLAYER
+    fongmi_reset_core_shutdown_trace();
+#endif
     g_shutdown_blocker.store(0, std::memory_order_relaxed);
     ALOGI("native init: shutdown completion reset");
 
@@ -196,7 +203,10 @@ jni_func(void, init) {
 }
 
 jni_func(jlong, getShutdownTrace) {
-    const unsigned flags = g_shutdown_trace.load(std::memory_order_relaxed);
+    unsigned flags = g_shutdown_trace.load(std::memory_order_relaxed);
+#ifdef FONGMI_STATIC_PLAYER
+    flags |= (1u << 24) | fongmi_get_core_shutdown_trace();
+#endif
     const auto blocker = static_cast<unsigned>(g_shutdown_blocker.load(std::memory_order_relaxed));
     return (static_cast<jlong>(blocker) << 32) | flags;
 }
