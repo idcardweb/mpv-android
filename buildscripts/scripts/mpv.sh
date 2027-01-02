@@ -10,6 +10,12 @@ for file in "$prefix_dir/include/iconv.h" "$prefix_dir/lib/libiconv.a" "$prefix_
     test -s "$file" || { echo "Missing libiconv file: $file" >&2; exit 1; }
 done
 apply_dependency_patch mpv . "$DIR/patches/mpv-android-vulkan-loader.patch"
+# Reapply the cumulative shutdown trace first. main.cpp references these
+# symbols, so the cumulative patch must be present before JNI linking.
+mpv_base_trace_patch="$DIR/patches/mpv-android-shutdown-trace-v3.patch"
+if [[ -f "$mpv_base_trace_patch" ]] && ! grep -q 'fongmi_reset_core_shutdown_trace' player/client.c; then
+    patch -p1 < "$mpv_base_trace_patch"
+fi
 mpv_trace_patch="$DIR/patches/mpv-shutdown-trace-v10.patch"
 if [[ -f "$mpv_trace_patch" ]] && ! grep -q 'fongmi_filter pin_read_begin' filters/filter.c; then
     patch -p1 < "$mpv_trace_patch"
