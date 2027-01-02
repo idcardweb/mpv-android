@@ -1,0 +1,20 @@
+--- a/video/decode/vd_lavc.c
++++ b/video/decode/vd_lavc.c
+@@ -1775,6 +1775,17 @@
+             // just retry after caller writes a packet
+         } else {
+             handle_err(vd);
++            // A MediaCodec stall can reach the wrapper before the normal
++            // error-count threshold. Try the existing decoder fallback first.
++            if (ret == AVERROR(ETIMEDOUT) && ctx->use_hwdec &&
++                ctx->hwdec_role == HWDEC_ROLE_DEFAULT &&
++                ctx->hwdec_opts->software_fallback != INT_MAX &&
++                avctx->codec->wrapper_name &&
++                strcmp(avctx->codec->wrapper_name, "mediacodec") == 0)
++            {
++                MP_WARN(vd, "MediaCodec receive timed out; attempting decoder fallback.\n");
++                ctx->hwdec_failed = true;
++            }
+         }
+         return ret;
+     }
