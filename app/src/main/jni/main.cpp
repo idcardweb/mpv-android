@@ -5,6 +5,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <chrono>
+#include <cstdint>
 #include <future>
 #include <string>
 #include <utility>
@@ -19,6 +20,8 @@ extern "C" {
 #ifdef FONGMI_STATIC_PLAYER
     void fongmi_reset_core_shutdown_trace(void);
     unsigned fongmi_get_core_shutdown_trace(void);
+    unsigned fongmi_get_video_stages(void);
+    void fongmi_reset_video_stages(void);
 #endif
 }
 
@@ -168,6 +171,7 @@ jni_func(void, init) {
     g_shutdown_trace.store(0, std::memory_order_relaxed);
 #ifdef FONGMI_STATIC_PLAYER
     fongmi_reset_core_shutdown_trace();
+    fongmi_reset_video_stages();
 #endif
     g_shutdown_blocker.store(0, std::memory_order_relaxed);
     ALOGI("native init: shutdown completion reset");
@@ -207,8 +211,12 @@ jni_func(jlong, getShutdownTrace) {
 #ifdef FONGMI_STATIC_PLAYER
     flags |= (1u << 24) | fongmi_get_core_shutdown_trace();
 #endif
-    const auto blocker = static_cast<unsigned>(g_shutdown_blocker.load(std::memory_order_relaxed));
-    return (static_cast<jlong>(blocker) << 32) | flags;
+    auto blocker = static_cast<unsigned>(g_shutdown_blocker.load(std::memory_order_relaxed));
+#ifdef FONGMI_STATIC_PLAYER
+    flags |= 1u << 25;
+    blocker |= fongmi_get_video_stages() << 8;
+#endif
+    return static_cast<jlong>((static_cast<uint64_t>(blocker) << 32) | flags);
 }
 
 jni_func(jint, destroy) {
