@@ -10,8 +10,9 @@ for file in "$prefix_dir/include/iconv.h" "$prefix_dir/lib/libiconv.a" "$prefix_
     test -s "$file" || { echo "Missing libiconv file: $file" >&2; exit 1; }
 done
 apply_dependency_patch mpv . "$DIR/patches/mpv-android-vulkan-loader.patch"
-if [[ ${MPV_ANDROID_STATIC_PLAYER:-0} == 1 ]]; then
-    apply_dependency_patch mpv . "$DIR/patches/mpv-android-shutdown-trace-v3.patch"
+mpv_trace_patch="$DIR/patches/mpv-shutdown-trace-v10.patch"
+if [[ -f "$mpv_trace_patch" ]] && ! grep -q 'fongmi_filter pin_read_begin' filters/filter.c; then
+    patch -p1 < "$mpv_trace_patch"
 fi
 iconv_dep="iconv = declare_dependency(compile_args: ['-I$prefix_dir/include'], link_args: ['$prefix_dir/lib/libiconv.a', '$prefix_dir/lib/libcharset.a'])"
 ${SED:-sed} -i.bak \
