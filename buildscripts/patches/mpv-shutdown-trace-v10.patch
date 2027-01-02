@@ -44,9 +44,9 @@
      if (needs_new_frame(mpctx)) {
          // Filter a new frame.
          struct mp_image *img = NULL;
-+        MP_VERBOSE(vo_c->filter, "fongmi_video vo_pin_read_begin\n");
++        MP_VERBOSE(vo_c->log, "fongmi_video vo_pin_read_begin\n");
          struct mp_frame frame = mp_pin_out_read(vo_c->filter->f->pins[1]);
-+        MP_VERBOSE(vo_c->filter, "fongmi_video vo_pin_read_return type=%d\n", frame.type);
++        MP_VERBOSE(vo_c->log, "fongmi_video vo_pin_read_return type=%d\n", frame.type);
          if (frame.type == MP_FRAME_NONE) {
              r = vo_c->filter->got_output_eof ? VD_EOF : VD_WAIT;
          } else if (frame.type == MP_FRAME_EOF) {
