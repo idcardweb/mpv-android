@@ -1,6 +1,6 @@
 --- a/player/client.c
 +++ b/player/client.c
-@@ -598,8 +598,53 @@
+@@ -598,8 +598,59 @@
  
  // Can be called on the core thread only. Idempotent.
  // Also happens to take care of shutting down any async work.
@@ -25,7 +25,7 @@
 +}
 +
 +// Diagnostic-only snapshots: core, VO and nested Android video operation.
-+static atomic_uint fongmi_video_stages[3];
++static atomic_uint fongmi_video_stages[4];
 +void fongmi_video_stage(unsigned slot, unsigned stage);
 +unsigned fongmi_get_video_stages(void);
 +void fongmi_reset_video_stages(void);
@@ -42,9 +42,15 @@
 +           (atomic_load_explicit(&fongmi_video_stages[2], memory_order_relaxed) << 16);
 +}
 +
++unsigned fongmi_get_decoder_stage(void);
++unsigned fongmi_get_decoder_stage(void)
++{
++    return atomic_load_explicit(&fongmi_video_stages[3], memory_order_relaxed);
++}
++
 +void fongmi_reset_video_stages(void)
 +{
-+    for (unsigned i = 0; i < 3; i++)
++    for (unsigned i = 0; i < 4; i++)
 +        fongmi_video_stage(i, 0);
 +}
 +
@@ -54,7 +60,7 @@
      struct mp_client_api *clients = mpctx->clients;
  
      // Forcefully abort async work after 2 seconds of waiting.
-@@ -627,6 +672,7 @@
+@@ -627,6 +678,7 @@
          }
  
          mp_client_broadcast_event(mpctx, MPV_EVENT_SHUTDOWN, NULL);
@@ -62,7 +68,7 @@
          mp_wait_events(mpctx);
  
          mp_mutex_lock(&clients->lock);
-@@ -1287,11 +1333,14 @@
+@@ -1287,11 +1339,14 @@
      struct mp_cmd *cmd;
      struct mpv_handle *reply_ctx;
      uint64_t userdata;
@@ -77,7 +83,7 @@
  
      struct mpv_event_command *data = talloc_zero(NULL, struct mpv_event_command);
      data->result = cmd->result;
-@@ -1304,7 +1353,8 @@
+@@ -1304,7 +1359,8 @@
          .error = cmd->success ? 0 : MPV_ERROR_COMMAND,
      };
      send_reply(req->reply_ctx, req->userdata, &reply);
@@ -87,7 +93,7 @@
      talloc_free(req);
  }
  
-@@ -1313,6 +1363,9 @@
+@@ -1313,6 +1369,9 @@
      struct async_cmd_request *req = data;
  
      struct mp_cmd *cmd = req->cmd;
@@ -126,7 +132,50 @@
  
      mpctx->sleeptime = INFINITY;
  
-@@ -1369,22 +1374,28 @@
+@@ -1279,6 +1284,7 @@
+ {
+     struct track *track = mpctx->vo_chain ? mpctx->vo_chain->track : NULL;
+     if (track) {
++        fongmi_video_stage(0, 61);
+         bool lazy = demux_stream_eof_is_lazy(track->stream);
+         if (!track->dec) {
+             // After a lazy EOF wait for packets, otherwise create the decoder
+@@ -1288,28 +1294,34 @@
+                 mpctx->video_status == STATUS_SYNCING)
+             {
+                 MP_VERBOSE(mpctx, "video stream delivers, new decoder\n");
++                fongmi_video_stage(0, 62);
+                 reinit_video_decoder(mpctx);
+                 mp_wakeup_core(mpctx);
+             }
+         } else if (mpctx->video_status == STATUS_EOF && lazy) {
+             MP_VERBOSE(mpctx, "video chain at EOF, decoder done\n");
++            fongmi_video_stage(0, 63);
+             uninit_video_decoder(mpctx);
+         }
+     }
+ 
++    fongmi_video_stage(0, 64);
+     track = mpctx->ao_chain ? mpctx->ao_chain->track : NULL;
+     if (track) {
++        fongmi_video_stage(0, 67);
+         bool lazy = demux_stream_eof_is_lazy(track->stream);
+         if (!track->dec) {
+             if (!lazy || demux_stream_has_packets(track->stream) ||
+                 mpctx->audio_status == STATUS_SYNCING)
+             {
+                 MP_VERBOSE(mpctx, "audio stream delivers, new decoder\n");
++                fongmi_video_stage(0, 65);
+                 reinit_audio_decoder(mpctx);
+                 mp_wakeup_core(mpctx);
+             }
+         } else if (mpctx->audio_status == STATUS_EOF && lazy) {
+             MP_VERBOSE(mpctx, "audio chain at EOF, decoder done\n");
++            fongmi_video_stage(0, 66);
+             uninit_audio_decoder(mpctx);
+         }
+     }
+@@ -1369,22 +1381,29 @@
          return;
      }
  
@@ -149,13 +198,14 @@
 +    fongmi_video_stage(0, 5);
      write_video(mpctx);
  
++    fongmi_video_stage(0, 60);
      handle_lazy_streams(mpctx);
  
 +    fongmi_video_stage(0, 6);
      handle_playback_restart(mpctx);
  
      handle_playback_time(mpctx);
-@@ -1393,8 +1404,10 @@
+@@ -1393,8 +1412,10 @@
  
      handle_clipboard_updates(mpctx);
  
@@ -166,7 +216,7 @@
      handle_update_subtitles(mpctx);
  
      disc_nav_update(mpctx);
-@@ -1411,27 +1424,35 @@
+@@ -1411,27 +1432,35 @@
  
      update_core_idle_state(mpctx);
  
@@ -202,6 +252,203 @@
  }
  
  void mp_idle(struct MPContext *mpctx)
+--- a/player/video.c
++++ b/player/video.c
+@@ -16,6 +16,8 @@
+  */
+ 
+ #include <stddef.h>
++
++void fongmi_video_stage(unsigned slot, unsigned stage);
+ #include <stdbool.h>
+ #include <inttypes.h>
+ #include <math.h>
+@@ -1038,6 +1040,7 @@
+     if (needs_new_frame(mpctx)) {
+         // Filter a new frame.
+         struct mp_image *img = NULL;
++        fongmi_video_stage(0, 34);
+         struct mp_frame frame = mp_pin_out_read(vo_c->filter->f->pins[1]);
+         if (frame.type == MP_FRAME_NONE) {
+             r = vo_c->filter->got_output_eof ? VD_EOF : VD_WAIT;
+@@ -1676,7 +1679,7 @@
+     return false;
+ }
+ 
+-void write_video(struct MPContext *mpctx)
++static void write_video_impl(struct MPContext *mpctx)
+ {
+     struct MPOpts *opts = mpctx->opts;
+ 
+@@ -1687,6 +1690,7 @@
+     struct vo *vo = vo_c->vo;
+     const char *fel_failure = "Video output failed";
+ 
++    fongmi_video_stage(0, 55);
+     bool require_fel = track_requires_android_dovi_fel(mpctx, track);
+     if (vo_c->filter->failed_dovi_fel) {
+         fel_failure = mp_output_chain_get_dovi_fel_failure(vo_c->filter);
+@@ -1694,6 +1698,7 @@
+     }
+     if (opts->pause)
+         vo_c->dovi_fel_wait_deadline = 0;
++    fongmi_video_stage(0, 32);
+     if (vo_query_backend_error(vo)) {
+         if (require_fel || is_android_direct_output_active(mpctx))
+             goto error;
+@@ -1702,6 +1707,7 @@
+         goto error;
+     }
+ 
++    fongmi_video_stage(0, 54);
+     if (vo_c->filter->reconfig_happened) {
+         mp_notify(mpctx, MPV_EVENT_VIDEO_RECONFIG, NULL);
+         vo_c->filter->reconfig_happened = false;
+@@ -1722,8 +1728,11 @@
+     // Once the chain reached EOF nothing is read from it again.
+     bool logical_eof = false;
+     int r = VD_EOF;
+-    if (mpctx->video_status < STATUS_DRAINING)
++    if (mpctx->video_status < STATUS_DRAINING) {
++        fongmi_video_stage(0, 33);
+         r = video_output_image(mpctx, &logical_eof);
++        fongmi_video_stage(0, 35);
++    }
+     MP_TRACE(mpctx, "video_output_image: r=%d/eof=%d/st=%s\n", r, logical_eof,
+              mp_status_str(mpctx->video_status));
+ 
+@@ -1736,6 +1745,7 @@
+             goto error;
+         }
+         // Heuristic to detect underruns.
++        fongmi_video_stage(0, 36);
+         if (mpctx->video_status == STATUS_PLAYING && !vo_still_displaying(vo) &&
+             !vo_c->underrun_signaled)
+         {
+@@ -1802,6 +1812,7 @@
+ 
+         // Wait for the VO to signal actual EOF, then exit if the frame timer
+         // has expired.
++        fongmi_video_stage(0, 37);
+         bool has_frame = vo_has_frame(vo); // maybe not configured
+         if (mpctx->video_status == STATUS_DRAINING &&
+             (vo_is_ready_for_frame(vo, -1) || !has_frame))
+@@ -1862,6 +1873,7 @@
+     struct mp_image_params *p = &mpctx->next_frames[0]->params;
+     if (!vo->params || !mp_image_params_static_equal(p, vo->params)) {
+         // Changing config deletes the current frame; wait until it's finished.
++        fongmi_video_stage(0, 38);
+         if (vo_still_displaying(vo)) {
+             vo_request_wakeup_on_done(vo);
+             return;
+@@ -1881,6 +1893,7 @@
+                 info->name, p->w, p->h, extra, mp_imgfmt_to_name(p->imgfmt), sfmt);
+         MP_VERBOSE(mpctx, "VO: Description: %s\n", info->description);
+ 
++        fongmi_video_stage(0, 39);
+         int vo_r = vo_reconfig2(vo, mpctx->next_frames[0]);
+         if (vo_r < 0) {
+             mpctx->error_playing = MPV_ERROR_VO_INIT_FAILED;
+@@ -1889,17 +1902,22 @@
+         mp_notify(mpctx, MPV_EVENT_VIDEO_RECONFIG, NULL);
+     } else {
+         // Update parameters that don't require reconfiguring the VO.
++        fongmi_video_stage(0, 41);
+         mp_mutex_lock(&vo->params_mutex);
++        fongmi_video_stage(0, 42);
+         mp_image_params_update_dynamic(vo->params, p, vo->has_peak_detect_values);
+         mp_mutex_unlock(&vo->params_mutex);
+     }
+ 
+     mpctx->time_frame -= get_relative_time(mpctx);
++    fongmi_video_stage(0, 43);
+     update_avsync_before_frame(mpctx);
+ 
+     // Enforce timing subtitles to video frames.
++    fongmi_video_stage(0, 44);
+     osd_set_force_video_pts(mpctx->osd, MP_NOPTS_VALUE);
+ 
++    fongmi_video_stage(0, 45);
+     if (!update_subtitles(mpctx, mpctx->next_frames[0]->pts)) {
+         MP_VERBOSE(mpctx, "Video frame delayed due to waiting on subtitles.\n");
+         return;
+@@ -1911,6 +1929,7 @@
+     // wait until VO wakes us up to get more frames
+     // (NB: in theory, the 1st frame after display sync mode change uses the
+     //      wrong waiting mode)
++    fongmi_video_stage(0, 46);
+     if (!vo_is_ready_for_frame(vo, mpctx->display_sync_active ? -1 : pts))
+         return;
+ 
+@@ -1942,6 +1961,7 @@
+     };
+     for (int n = 0; n < dummy.num_frames; n++)
+         dummy.frames[n] = mpctx->next_frames[n];
++    fongmi_video_stage(0, 47);
+     struct vo_frame *frame = vo_frame_ref(&dummy);
+ 
+     double diff = mpctx->past_frames[0].approx_duration;
+@@ -1957,31 +1977,40 @@
+     mpctx->last_frame_duration =
+         mpctx->next_frames[0]->pkt_duration / mpctx->video_speed;
+ 
++    fongmi_video_stage(0, 56);
+     shift_frames(mpctx);
+ 
++    fongmi_video_stage(0, 57);
+     schedule_frame(mpctx, frame);
+ 
+     mpctx->osd_force_update = true;
++    fongmi_video_stage(0, 48);
+     update_osd_msg(mpctx);
+ 
++    fongmi_video_stage(0, 49);
+     vo_queue_frame(vo, frame);
+ 
++    fongmi_video_stage(0, 50);
+     check_framedrop(mpctx, vo_c);
+ 
+     // The frames were shifted down; "initialize" the new first entry.
+-    if (mpctx->num_next_frames >= 1)
++    if (mpctx->num_next_frames >= 1) {
++        fongmi_video_stage(0, 51);
+         handle_new_frame(mpctx);
++    }
+ 
+     mpctx->shown_vframes++;
+     if (mpctx->video_status < STATUS_PLAYING) {
+         mpctx->video_status = STATUS_READY;
+         // After a seek, make sure to wait until the first frame is visible.
+         if (!opts->video_latency_hacks) {
++            fongmi_video_stage(0, 52);
+             vo_wait_frame(vo);
+             MP_VERBOSE(mpctx, "first video frame after restart shown\n");
+         }
+     }
+ 
++    fongmi_video_stage(0, 53);
+     mp_notify(mpctx, MPV_EVENT_TICK, NULL);
+ 
+     // hr-seek past EOF -> returns last frame, but terminates playback. The
+@@ -2011,6 +2040,7 @@
+     return;
+ 
+ error:
++    fongmi_video_stage(0, 58);
+     if (require_fel) {
+         if (retry_android_dovi_p7(mpctx, track, fel_failure))
+             return;
+@@ -2026,3 +2056,10 @@
+     handle_force_window(mpctx, true);
+     mp_wakeup_core(mpctx);
+ }
++
++void write_video(struct MPContext *mpctx)
++{
++    fongmi_video_stage(0, 31);
++    write_video_impl(mpctx);
++    fongmi_video_stage(0, 0);
++}
 --- a/video/out/vo.c
 +++ b/video/out/vo.c
 @@ -16,6 +16,8 @@
@@ -213,7 +460,80 @@
  #include <math.h>
  #include <stdatomic.h>
  #include <stdbool.h>
-@@ -1559,7 +1561,9 @@
+@@ -809,7 +811,7 @@
+                     "video output does not support this.\n");
+ }
+ 
+-static void run_reconfig(void *p)
++static void run_reconfig_impl(void *p)
+ {
+     void **pp = p;
+     struct vo *vo = pp[0];
+@@ -858,6 +860,13 @@
+     update_display_fps(vo);
+ }
+ 
++static void run_reconfig(void *p)
++{
++    fongmi_video_stage(1, 18);
++    run_reconfig_impl(p);
++    fongmi_video_stage(1, 5);
++}
++
+ int vo_reconfig(struct vo *vo, struct mp_image_params *params)
+ {
+     int ret;
+@@ -876,7 +885,7 @@
+     return ret;
+ }
+ 
+-static void run_control(void *p)
++static void run_control_impl(void *p)
+ {
+     void **pp = p;
+     struct vo *vo = pp[0];
+@@ -886,6 +895,13 @@
+     int ret = vo->driver->control(vo, request, data);
+     if (pp[3])
+         *(int *)pp[3] = ret;
++}
++
++static void run_control(void *p)
++{
++    fongmi_video_stage(1, 19);
++    run_control_impl(p);
++    fongmi_video_stage(1, 5);
+ }
+ 
+ int vo_control(struct vo *vo, int request, void *data)
+@@ -1387,8 +1403,9 @@
+     struct vo_frame *frame = NULL;
+     bool more_frames = false;
+ 
++    fongmi_video_stage(1, 10);
+     update_display_fps(vo);
+-
++    fongmi_video_stage(1, 11);
+     mp_mutex_lock(&in->lock);
+ 
+     int64_t sync_target = 0;
+@@ -1396,6 +1413,7 @@
+         if (in->frame_queued->display_synced &&
+             !(in->current_frame && in->current_frame->display_synced))
+             sync_target = in->frame_queued->pts - in->flip_queue_offset;
++        fongmi_video_stage(1, 12);
+         talloc_free(in->current_frame);
+         in->current_frame = in->frame_queued;
+         in->frame_queued = NULL;
+@@ -1409,6 +1427,7 @@
+     int64_t now = mp_time_ns();
+     int64_t vsync_target = schedule_vsync_slot(vo, now, sync_target);
+ 
++    fongmi_video_stage(1, 13);
+     frame = vo_frame_ref(in->current_frame);
+     mp_assert(frame);
+ 
+@@ -1559,17 +1578,23 @@
  
          stats_time_start(in->stats, "video-draw");
  
@@ -223,17 +543,43 @@
  
          stats_time_end(in->stats, "video-draw");
  
-@@ -1568,7 +1572,9 @@
++        fongmi_video_stage(1, 14);
+         wait_until(target, follows);
+ 
          stats_time_start(in->stats, "video-flip");
  
          int64_t present_time = mp_time_ns();
 +        fongmi_video_stage(1, 2);
          vo->driver->flip_page(vo);
+-
 +        fongmi_video_stage(1, 0);
- 
++
++        fongmi_video_stage(1, 15);
          struct vo_vsync_info vsync = {
              .skipped_vsyncs = -1,
-@@ -1693,8 +1699,12 @@
+         };
+@@ -1584,6 +1609,7 @@
+ 
+         stats_time_end(in->stats, "video-flip");
+ 
++        fongmi_video_stage(1, 16);
+         mp_mutex_lock(&in->lock);
+         in->dropped_frame = prev_drop_count < vo->in->drop_count;
+         in->rendering = false;
+@@ -1643,10 +1669,12 @@
+     mp_cond_broadcast(&in->wakeup); // for vo_wait_frame()
+ 
+ done:
++    fongmi_video_stage(1, 17);
+     if (!(vo->driver->caps & VO_CAP_FRAMEOWNER) || in->dropped_frame)
+         talloc_free(frame);
+     mp_mutex_unlock(&in->lock);
+ 
++    fongmi_video_stage(1, 0);
+     return more_frames;
+ }
+ 
+@@ -1693,8 +1721,12 @@
      bool is_video_frame = frame->current != NULL;
      mp_mutex_unlock(&in->lock);
  
@@ -246,7 +592,7 @@
  
      // NORETAIN redraws only update overlays, leaving the video Surface intact.
      if (visible && !(vo->driver->caps & VO_CAP_NORETAIN)) {
-@@ -1742,11 +1752,15 @@
+@@ -1742,11 +1774,15 @@
      vo_event(vo, VO_EVENT_WIN_STATE);
  
      while (1) {
@@ -407,3 +753,59 @@
  
  const struct ra_hwdec_driver ra_hwdec_aimagereader = {
      .name = "aimagereader",
+--- a/video/decode/vd_lavc.c
++++ b/video/decode/vd_lavc.c
+@@ -16,6 +16,8 @@
+  */
+ 
+ #include <float.h>
++
++void fongmi_video_stage(unsigned slot, unsigned stage);
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <assert.h>
+@@ -1288,8 +1290,11 @@
+ {
+     vd_ffmpeg_ctx *ctx = vd->priv;
+ 
+-    if (ctx->avctx && avcodec_is_open(ctx->avctx))
++    if (ctx->avctx && avcodec_is_open(ctx->avctx)) {
++        fongmi_video_stage(3, 3);
+         avcodec_flush_buffers(ctx->avctx);
++        fongmi_video_stage(3, 0);
++    }
+     if (ctx->hdr10plus_bsf) {
+         av_bsf_flush(ctx->hdr10plus_bsf);
+         av_packet_unref(ctx->hdr10plus_packet);
+@@ -1338,7 +1343,9 @@
+     mp_free_av_packet(&ctx->avpkt);
+     av_buffer_unref(&ctx->cached_hw_frames_ctx);
+ 
++    fongmi_video_stage(3, 4);
+     avcodec_free_context(&ctx->avctx);
++    fongmi_video_stage(3, 0);
+     ctx->hdr10plus_input = NULL;
+     av_packet_free(&ctx->hdr10plus_packet);
+     av_bsf_free(&ctx->hdr10plus_bsf);
+@@ -1698,9 +1705,11 @@
+     mp_set_av_packet(ctx->avpkt, pkt, &ctx->codec_timebase);
+ 
+     AVPacket *input = pkt ? ctx->avpkt : NULL;
++    fongmi_video_stage(3, 1);
+     int ret = input && ctx->hdr10plus_bsf
+         ? send_hdr10plus_packet(vd, input, pkt)
+         : avcodec_send_packet(avctx, input);
++    fongmi_video_stage(3, 0);
+     if (ret == AVERROR(EAGAIN) || ret == AVERROR_EOF)
+         return ret;
+ 
+@@ -1743,7 +1752,9 @@
+     if (ctx->num_requeue_packets)
+         send_queued_packet(vd);
+ 
++    fongmi_video_stage(3, 2);
+     int ret = avcodec_receive_frame(avctx, ctx->pic);
++    fongmi_video_stage(3, 0);
+     if (ret < 0) {
+         if (ret == AVERROR_EOF) {
+             if (!ctx->num_delay_queue) {
