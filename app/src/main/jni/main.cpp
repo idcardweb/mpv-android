@@ -21,6 +21,7 @@ extern "C" {
     void fongmi_reset_core_shutdown_trace(void);
     unsigned fongmi_get_core_shutdown_trace(void);
     unsigned fongmi_get_video_stages(void);
+    unsigned fongmi_get_decoder_stage(void);
     void fongmi_reset_video_stages(void);
 #endif
 }
@@ -213,7 +214,7 @@ jni_func(jlong, getShutdownTrace) {
 #endif
     auto blocker = static_cast<unsigned>(g_shutdown_blocker.load(std::memory_order_relaxed));
 #ifdef FONGMI_STATIC_PLAYER
-    flags |= 1u << 25;
+    flags |= (1u << 25) | (1u << 26) | ((fongmi_get_decoder_stage() & 15u) << 27);
     blocker |= fongmi_get_video_stages() << 8;
 #endif
     return static_cast<jlong>((static_cast<uint64_t>(blocker) << 32) | flags);
