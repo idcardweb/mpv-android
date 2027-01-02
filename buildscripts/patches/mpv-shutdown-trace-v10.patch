@@ -1,0 +1,52 @@
+--- a/filters/filter.c
++++ b/filters/filter.c
+@@ -338,10 +338,14 @@
+ 
+ struct mp_frame mp_pin_out_read(struct mp_pin *p)
+ {
+-    if (!mp_pin_out_request_data(p))
++    MP_VERBOSE(p->owner, "fongmi_filter pin_read_begin pin=%s\n", p->name ? p->name : "?");
++    if (!mp_pin_out_request_data(p)) {
++        MP_VERBOSE(p->owner, "fongmi_filter pin_read_no_data pin=%s\n", p->name ? p->name : "?");
+         return MP_NO_FRAME;
++    }
+     struct mp_frame res = p->data;
+     p->data = MP_NO_FRAME;
++    MP_VERBOSE(p->owner, "fongmi_filter pin_read_return pin=%s type=%d\n", p->name ? p->name : "?", res.type);
+     return res;
+ }
+ 
+--- a/filters/f_decoder_wrapper.c
++++ b/filters/f_decoder_wrapper.c
+@@ -1476,7 +1476,9 @@
+     }
+     p->reverse_queue_complete = false;
+ 
++    MP_VERBOSE(p->decf, "fongmi_decoder read_frame_begin\n");
+     frame = mp_pin_out_read(p->decoder->f->pins[1]);
++    MP_VERBOSE(p->decf, "fongmi_decoder read_frame_return type=%d\n", frame.type);
+     if (!frame.type)
+         return;
+     bool nonempty_audio = frame.type == MP_FRAME_AUDIO &&
+@@ -1653,7 +1655,9 @@
+     mp_thread_set_name(t_name);
+ 
+     while (!p->request_terminate_dec_thread) {
++        MP_VERBOSE(p->decf, "fongmi_decoder graph_run_begin\n");
+         mp_filter_graph_run(p->dec_root_filter);
++        MP_VERBOSE(p->decf, "fongmi_decoder graph_run_return\n");
+         update_cached_values(p);
+         mp_dispatch_queue_process(p->dec_dispatch, INFINITY);
+     }
+--- a/player/video.c
++++ b/player/video.c
+@@ -1038,7 +1038,9 @@
+     if (needs_new_frame(mpctx)) {
+         // Filter a new frame.
+         struct mp_image *img = NULL;
++        MP_VERBOSE(vo_c->filter, "fongmi_video vo_pin_read_begin\n");
+         struct mp_frame frame = mp_pin_out_read(vo_c->filter->f->pins[1]);
++        MP_VERBOSE(vo_c->filter, "fongmi_video vo_pin_read_return type=%d\n", frame.type);
+         if (frame.type == MP_FRAME_NONE) {
+             r = vo_c->filter->got_output_eof ? VD_EOF : VD_WAIT;
+         } else if (frame.type == MP_FRAME_EOF) {
