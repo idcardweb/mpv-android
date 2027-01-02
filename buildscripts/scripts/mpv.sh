@@ -11,7 +11,7 @@ for file in "$prefix_dir/include/iconv.h" "$prefix_dir/lib/libiconv.a" "$prefix_
 done
 apply_dependency_patch mpv . "$DIR/patches/mpv-android-vulkan-loader.patch"
 if [[ ${MPV_ANDROID_STATIC_PLAYER:-0} == 1 ]]; then
-    apply_dependency_patch mpv . "$DIR/patches/mpv-android-shutdown-trace-v2.patch"
+    apply_dependency_patch mpv . "$DIR/patches/mpv-android-shutdown-trace-v3.patch"
 fi
 iconv_dep="iconv = declare_dependency(compile_args: ['-I$prefix_dir/include'], link_args: ['$prefix_dir/lib/libiconv.a', '$prefix_dir/lib/libcharset.a'])"
 ${SED:-sed} -i.bak \
