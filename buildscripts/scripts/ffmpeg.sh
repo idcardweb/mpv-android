@@ -15,14 +15,16 @@ fi
 
 mkdir -p _build$ndk_suffix
 # Apply the MediaCodec recovery patch to the pinned FFmpeg checkout.
-ffmpeg_recovery_patch="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/patches/mediacodec-recovery-v9.patch"
-if [[ -f "$ffmpeg_recovery_patch" ]] && ! grep -q 'MediaCodec stalled: no input/output progress' libavcodec/mediacodecdec.c; then
+ffmpeg_recovery_patch="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/patches/mediacodec-recovery-v11.patch"
+if [[ ! -f "$ffmpeg_recovery_patch" ]]; then echo "Missing required FFmpeg recovery patch: $ffmpeg_recovery_patch" >&2; exit 1; fi
+if ! grep -q 'MediaCodec stalled: no input/output progress' libavcodec/mediacodecdec.c; then
     patch -p1 < "$ffmpeg_recovery_patch"
 fi
 # Apply the one-shot MediaCodec call trace to the pinned FFmpeg source.
 # The source checkout is fresh in Actions; the marker makes local reruns harmless.
 ffmpeg_trace_patch="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/patches/ffmpeg-mediacodec-trace-v5.patch"
-if [[ -f "$ffmpeg_trace_patch" ]] && ! grep -q 'fongmi_mc output_call' libavcodec/mediacodec_wrapper.c; then
+if [[ ! -f "$ffmpeg_trace_patch" ]]; then echo "Missing required FFmpeg trace patch: $ffmpeg_trace_patch" >&2; exit 1; fi
+if ! grep -q 'fongmi_mc output_call' libavcodec/mediacodec_wrapper.c; then
     patch -p1 < "$ffmpeg_trace_patch"
 fi
 cd _build$ndk_suffix

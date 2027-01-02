@@ -16,6 +16,9 @@ mpv_base_trace_patch="$DIR/patches/mpv-android-shutdown-trace-v3.patch"
 if [[ -f "$mpv_base_trace_patch" ]] && ! grep -q 'fongmi_reset_core_shutdown_trace' player/client.c; then
     patch -p1 < "$mpv_base_trace_patch"
 fi
+mpv_failure_patch="$DIR/patches/mpv-decoder-failure-v11.patch"
+if [[ ! -f "$mpv_failure_patch" ]]; then echo "Missing required MPV decoder failure patch: $mpv_failure_patch" >&2; exit 1; fi
+patch -p1 < "$mpv_failure_patch"
 mpv_trace_patch="$DIR/patches/mpv-shutdown-trace-v10.patch"
 if [[ -f "$mpv_trace_patch" ]] && ! grep -q 'fongmi_filter pin_read_begin' filters/filter.c; then
     patch -p1 < "$mpv_trace_patch"
