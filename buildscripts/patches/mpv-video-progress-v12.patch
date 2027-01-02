@@ -1,0 +1,116 @@
+--- a/video/decode/vd_lavc.c
++++ b/video/decode/vd_lavc.c
+@@ -35,6 +35,7 @@
+ 
+ #include "mpv_talloc.h"
+ #include "common/msg.h"
++#include "common/fongmi_video_progress.h"
+ #include "options/m_config.h"
+ #include "options/options.h"
+ #include "osdep/threads.h"
+@@ -284,6 +285,7 @@
+     struct mp_codec_params *codec;
+     AVCodecContext *avctx;
+     AVFrame *pic;
++    int64_t fongmi_decode_sample_ns;
+     AVPacket *avpkt;
+     bool use_hwdec;
+     struct hwdec_info hwdec; // valid only if use_hwdec==true
+@@ -1815,6 +1817,9 @@
+ 
+     av_frame_unref(ctx->pic);
+ 
++    if (fongmi_vprogress_due(vd->log, &ctx->fongmi_decode_sample_ns))
++        MP_DBG(vd, "fongmi-vprogress decoder-image ns=%lld pts=%.6f\n",
++               (long long)ctx->fongmi_decode_sample_ns, mpi->pts);
+     MP_TARRAY_APPEND(ctx, ctx->delay_queue, ctx->num_delay_queue, mpi);
+     return ret;
+ }
+--- a/player/core.h
++++ b/player/core.h
+@@ -169,6 +169,7 @@
+ 
+ // Summarizes video filtering and output.
+ struct vo_chain {
++    int64_t fongmi_queue_sample_ns;
+     struct mp_log *log;
+ 
+     struct mp_output_chain *filter;
+--- a/player/video.c
++++ b/player/video.c
+@@ -30,6 +30,7 @@
+ #include "mpv_talloc.h"
+ 
+ #include "common/msg.h"
++#include "common/fongmi_video_progress.h"
+ #include "common/playlist.h"
+ #include "options/options.h"
+ #include "options/m_config.h"
+@@ -1989,6 +1990,9 @@
+ 
+     fongmi_video_stage(0, 49);
+     vo_queue_frame(vo, frame);
++    if (fongmi_vprogress_due(vo_c->log, &vo_c->fongmi_queue_sample_ns))
++        mp_dbg(vo_c->log, "fongmi-vprogress vo-queue-return ns=%lld pts=%.6f\n",
++               (long long)vo_c->fongmi_queue_sample_ns, mpctx->video_pts);
+ 
+     fongmi_video_stage(0, 50);
+     check_framedrop(mpctx, vo_c);
+--- a/video/out/vo.c
++++ b/video/out/vo.c
+@@ -40,6 +40,7 @@
+ #include "input/input.h"
+ #include "options/m_config.h"
+ #include "common/msg.h"
++#include "common/fongmi_video_progress.h"
+ #include "common/global.h"
+ #include "common/stats.h"
+ #include "video/hwdec.h"
+@@ -146,6 +147,7 @@
+ };
+ 
+ struct vo_internal {
++    int64_t fongmi_flip_sample_ns;
+     mp_thread thread;
+     struct mp_dispatch_queue *dispatch;
+     struct dr_helper *dr_helper;
+@@ -1565,6 +1567,9 @@
+         int64_t prev_drop_count = vo->in->drop_count;
+         // Read it before unlocking, in case the frame gets freed by the VO (VO_CAP_FRAMEOWNER).
+         bool display_synced = frame->display_synced;
++        // draw_frame() can take ownership. Snapshot before passing the frame.
++        bool fresh_video = is_video_frame && !frame->repeat && !frame->redraw;
++        double progress_pts = fresh_video ? frame->current->pts : 0;
+         // Can the core queue new video now? Non-display-sync uses a separate
+         // timer instead, but possibly benefits from preparing a frame early.
+         bool can_queue = !in->frame_queued &&
+@@ -1592,6 +1597,10 @@
+         int64_t present_time = mp_time_ns();
+         fongmi_video_stage(1, 2);
+         vo->driver->flip_page(vo);
++        if (fresh_video && in->visible &&
++            fongmi_vprogress_due(vo->log, &in->fongmi_flip_sample_ns))
++            MP_DBG(vo, "fongmi-vprogress vo-flip-return ns=%lld pts=%.6f\n",
++                   (long long)in->fongmi_flip_sample_ns, progress_pts);
+         fongmi_video_stage(1, 0);
+ 
+         fongmi_video_stage(1, 15);
+--- /dev/null
++++ b/common/fongmi_video_progress.h
+@@ -0,0 +1,16 @@
++#pragma once
++#include <stdint.h>
++#include "common/msg.h"
++#include "osdep/timer.h"
++
++// Diagnostics only: no extra timer, I/O, wakeups, or cross-thread state.
++static inline bool fongmi_vprogress_due(struct mp_log *log, int64_t *last_ns)
++{
++    if (!mp_msg_test(log, MSGL_DEBUG))
++        return false;
++    int64_t now = mp_time_ns();
++    if (*last_ns && now - *last_ns < INT64_C(2000000000))
++        return false;
++    *last_ns = now;
++    return true;
++}
