@@ -156,10 +156,9 @@ jni_func(void, create, jobject appctx) {
         return;
     }
 
-    // use terminal log level but request verbose messages
-    // this way --msg-level can be used to adjust later
+    // Subscribe to the configured msg-level without raising it.
+    mpv_set_option_string(g_mpv, "msg-level", "all=no");
     mpv_request_log_messages(g_mpv, "terminal-default");
-    mpv_set_option_string(g_mpv, "msg-level", "all=v");
 }
 
 jni_func(void, init) {

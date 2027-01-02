@@ -149,13 +149,11 @@ void *event_thread(void *arg)
         switch (mp_event->event_id) {
         case MPV_EVENT_SHUTDOWN:
             trace_shutdown(ShutdownEvent);
-            ALOGV("event: %s\n", mpv_event_name(mp_event->event_id));
             g_shutdown_requested = true;
             finishShutdown(env, false);
             goto done;
         case MPV_EVENT_LOG_MESSAGE:
             msg = (mpv_event_log_message*)mp_event->data;
-            ALOGV("[%s:%s] %s", msg->prefix, msg->level, msg->text);
             sendLogMessageToJava(env, msg);
             break;
         case MPV_EVENT_PROPERTY_CHANGE:
@@ -167,11 +165,9 @@ void *event_thread(void *arg)
             handle_request_reply(env, mp_event);
             break;
         case MPV_EVENT_END_FILE:
-            ALOGV("event: %s\n", mpv_event_name(mp_event->event_id));
             sendEndFileEventToJava(env, (mpv_event_end_file*)mp_event->data);
             break;
         default:
-            ALOGV("event: %s\n", mpv_event_name(mp_event->event_id));
             sendEventToJava(env, mp_event->event_id);
             break;
         }
