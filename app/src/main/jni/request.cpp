@@ -179,8 +179,11 @@ static int start_next_request_locked(JNIEnv *env,
         std::vector<const char *> arguments(request->command.size() + 1, NULL);
         for (size_t i = 0; i < request->command.size(); ++i)
             arguments[i] = request->command[i].c_str();
+        const bool quit = request->type == RequestType::SHUTDOWN;
+        if (quit) trace_shutdown(QuitSubmitting);
         result = mpv_command_async(context, request->request_id,
-                                  arguments.data());
+                                   arguments.data());
+        if (quit) trace_shutdown(result < 0 ? QuitSubmitFailed : QuitSubmitted);
     } else {
         surface_property = get_surface_property(request->type);
         int64_t wid = reinterpret_cast<intptr_t>(request->surface);
@@ -276,7 +279,13 @@ int enqueue_shutdown(JNIEnv *env) {
         return MPV_ERROR_UNINITIALIZED;
     if (g_shutdown_requested.exchange(true))
         return MPV_ERROR_SUCCESS;
+    if (request_in_flight || !pending_requests.empty()) {
+        const MpvRequest &first = request_in_flight ? *request_in_flight : *pending_requests.front();
+        g_shutdown_blocker.store(1 + static_cast<int>(first.type), std::memory_order_relaxed);
+        trace_shutdown(QuitBehindRequest);
+    }
     pending_requests.push_back(std::unique_ptr<MpvRequest>(new MpvRequest()));
+    trace_shutdown(QuitQueued);
     const int result = start_next_request_locked(env, NULL);
     if (result < 0) {
         mpv_handle *context = g_mpv.load();
@@ -306,6 +315,8 @@ void handle_request_reply(JNIEnv *env, mpv_event *event) {
             return;
 
         MpvRequest *request = request_in_flight.get();
+        if (request->type == RequestType::SHUTDOWN)
+            trace_shutdown(reply_error < 0 ? QuitReplyFailed : QuitReply);
         notify_current = request->request_id != INTERNAL_REQUEST_ID;
         if (reply_error >= 0 && request->type == RequestType::COMMAND_LONG_RESULT) {
             mpv_event_command *reply = static_cast<mpv_event_command *>(event->data);

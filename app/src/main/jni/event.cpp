@@ -96,11 +96,14 @@ static void finishShutdown(JNIEnv *env, bool force)
         std::lock_guard<std::mutex> lock(g_mpv_mutex);
         mpv_handle *context = g_mpv.exchange(NULL);
         if (context) {
+            trace_shutdown(CoreDestroyBegin);
             if (force)
                 mpv_terminate_destroy(context);
             else
                 mpv_destroy(context);
+            trace_shutdown(CoreDestroyEnd);
             release_requests(env);
+            trace_shutdown(RequestsReleased);
         }
         g_force_shutdown = false;
         g_event_thread_started = false;
@@ -109,6 +112,7 @@ static void finishShutdown(JNIEnv *env, bool force)
     }
     g_shutdown_condition.notify_all();
     ALOGI("native shutdown: mpv context and event state destroyed");
+    trace_shutdown(ShutdownNotified);
     sendEventToJava(env, MPV_EVENT_SHUTDOWN);
     clearJavaCallbackException(env);
 }
@@ -134,6 +138,7 @@ void *event_thread(void *arg)
         mp_event = mpv_wait_event(g_mpv, -1.0);
 
         if (g_force_shutdown) {
+            trace_shutdown(ForceShutdown);
             finishShutdown(env, true);
             break;
         }
@@ -143,6 +148,7 @@ void *event_thread(void *arg)
 
         switch (mp_event->event_id) {
         case MPV_EVENT_SHUTDOWN:
+            trace_shutdown(ShutdownEvent);
             ALOGV("event: %s\n", mpv_event_name(mp_event->event_id));
             g_shutdown_requested = true;
             finishShutdown(env, false);

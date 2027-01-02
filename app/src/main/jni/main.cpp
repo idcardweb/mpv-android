@@ -29,6 +29,7 @@ extern "C" {
     jni_func(void, create, jobject appctx);
     jni_func(void, init);
     jni_func(jint, destroy);
+    jni_func(jlong, getShutdownTrace);
 
     jni_func(jint, command, jobjectArray jarray);
     jni_func(jint, enqueueCommand, jlong request_id, jobjectArray jarray);
@@ -43,6 +44,8 @@ std::atomic<bool> g_shutdown_requested(false);
 std::atomic<bool> g_force_shutdown(false);
 std::atomic<bool> g_shutdown_complete(true);
 std::condition_variable g_shutdown_condition;
+std::atomic<unsigned> g_shutdown_trace{0};
+std::atomic<int> g_shutdown_blocker{0};
 std::mutex g_mpv_mutex;
 
 static pthread_t event_thread_id;
@@ -158,6 +161,8 @@ jni_func(void, init) {
         return;
     }
     g_shutdown_complete = false;
+    g_shutdown_trace.store(0, std::memory_order_relaxed);
+    g_shutdown_blocker.store(0, std::memory_order_relaxed);
     ALOGI("native init: shutdown completion reset");
 
     int result = mpv_initialize(g_mpv);
@@ -190,8 +195,20 @@ jni_func(void, init) {
     g_event_thread_started = true;
 }
 
+jni_func(jlong, getShutdownTrace) {
+    const unsigned flags = g_shutdown_trace.load(std::memory_order_relaxed);
+    const auto blocker = static_cast<unsigned>(g_shutdown_blocker.load(std::memory_order_relaxed));
+    return (static_cast<jlong>(blocker) << 32) | flags;
+}
+
 jni_func(jint, destroy) {
-    std::unique_lock<std::mutex> lock(g_mpv_mutex);
+    trace_shutdown(DestroyEntered);
+    std::unique_lock<std::mutex> lock(g_mpv_mutex, std::defer_lock);
+    if (!lock.try_lock()) {
+        trace_shutdown(ContendingDestroy);
+        lock.lock();
+    }
+    trace_shutdown(DestroyLocked);
     mpv_handle *context = g_mpv.load();
     if (!context) {
         ALOGV("mpv destroy called but it's already destroyed");
@@ -222,6 +239,7 @@ jni_func(jint, destroy) {
         completion_lock, std::chrono::seconds(35),
         [] { return g_shutdown_complete.load(); });
     if (!complete) {
+        trace_shutdown(WaitTimedOut);
         ALOGE("native destroy: shutdown did not complete within 35 seconds");
         return MPV_ERROR_GENERIC;
     }
