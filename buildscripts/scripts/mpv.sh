@@ -18,7 +18,11 @@ if [[ -f "$mpv_base_trace_patch" ]] && ! grep -q 'fongmi_reset_core_shutdown_tra
 fi
 mpv_failure_patch="$DIR/patches/mpv-decoder-failure-v11.patch"
 if [[ ! -f "$mpv_failure_patch" ]]; then echo "Missing required MPV decoder failure patch: $mpv_failure_patch" >&2; exit 1; fi
-patch -p1 < "$mpv_failure_patch"
+# The same pinned mpv source tree is built once per ABI. Do not apply this
+# patch again on the second ABI build.
+if ! grep -q 'decoder receive failed' filters/f_decoder_wrapper.c; then
+    patch --batch --forward -p1 < "$mpv_failure_patch"
+fi
 mpv_trace_patch="$DIR/patches/mpv-shutdown-trace-v10.patch"
 if [[ -f "$mpv_trace_patch" ]] && ! grep -q 'fongmi_filter pin_read_begin' filters/filter.c; then
     patch -p1 < "$mpv_trace_patch"
