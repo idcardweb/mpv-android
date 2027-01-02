@@ -1,0 +1,60 @@
+--- a/libavcodec/mediacodec_wrapper.c
++++ b/libavcodec/mediacodec_wrapper.c
+@@ -30,6 +30,7 @@
+ #include "libavutil/avassert.h"
+ #include "libavutil/mem.h"
+ #include "libavutil/avstring.h"
++#include "libavutil/time.h"
+ 
+ #include "avcodec.h"
+ #include "ffjni.h"
+@@ -1732,7 +1733,10 @@
+ 
+     JNI_GET_ENV_OR_RETURN(env, codec, AVERROR_EXTERNAL);
+ 
++    int64_t trace_begin_us = av_gettime_relative();
++    av_log(codec, AV_LOG_INFO, "fongmi_mc input_call timeout=%"PRId64"\n", timeoutUs);
+     ret = (*env)->CallIntMethod(env, codec->object, codec->jfields.dequeue_input_buffer_id, timeoutUs);
++    av_log(codec, AV_LOG_INFO, "fongmi_mc input_return ret=%d elapsed_us=%"PRId64"\n", ret, av_gettime_relative() - trace_begin_us);
+     if (ff_jni_exception_check(env, 1, codec) < 0) {
+         ret = AVERROR_EXTERNAL;
+         goto fail;
+@@ -1768,7 +1772,10 @@
+ 
+     JNI_GET_ENV_OR_RETURN(env, codec, AVERROR_EXTERNAL);
+ 
++    int64_t trace_begin_us = av_gettime_relative();
++    av_log(codec, AV_LOG_INFO, "fongmi_mc output_call timeout=%"PRId64"\n", timeoutUs);
+     ret = (*env)->CallIntMethod(env, codec->object, codec->jfields.dequeue_output_buffer_id, codec->buffer_info, timeoutUs);
++    av_log(codec, AV_LOG_INFO, "fongmi_mc output_return ret=%d elapsed_us=%"PRId64"\n", ret, av_gettime_relative() - trace_begin_us);
+     if (ff_jni_exception_check(env, 1, codec) < 0) {
+         return AVERROR_EXTERNAL;
+     }
+--- a/libavcodec/mediacodecdec_common.c
++++ b/libavcodec/mediacodecdec_common.c
+@@ -1712,7 +1712,10 @@
+         if (output_dequeue_timeout_us <= 0)
+             goto audio_timeout;
+     }
++    av_log(avctx, AV_LOG_INFO, "fongmi_mc receive_call wait=%d timeout_us=%"PRId64" draining=%d\n",
++           wait, output_dequeue_timeout_us, s->draining);
+     index = ff_AMediaCodec_dequeueOutputBuffer(codec, &info, output_dequeue_timeout_us);
++    av_log(avctx, AV_LOG_INFO, "fongmi_mc receive_return index=%zd\n", index);
+     if (index >= 0) {
+         av_log(avctx, AV_LOG_TRACE, "Got output buffer %zd"
+                 " offset=%" PRIi32 " size=%" PRIi32 " ts=%" PRIi64
+--- a/libavcodec/mediacodecdec.c
++++ b/libavcodec/mediacodecdec.c
+@@ -1197,7 +1197,12 @@
+     /* feed decoder */
+     int64_t deadline = s->dovi_fel_layer ? av_gettime_relative() + 500000 : 0;
+     int64_t audio_deadline = 0;
++    int fongmi_mc_loop = 0;
+     while (1) {
++        fongmi_mc_loop++;
++        if (fongmi_mc_loop == 1 || (fongmi_mc_loop % 100) == 0)
++            av_log(avctx, AV_LOG_INFO, "fongmi_mc decode_loop=%d input_index=%zd buffered=%d\n",
++                   fongmi_mc_loop, s->ctx->current_input_buffer, s->buffered_pkt.size);
+         if (deadline && av_gettime_relative() >= deadline) {
+             av_log(avctx, AV_LOG_ERROR, "Profile 7 FEL MediaCodec stalled\n");
+             return AVERROR(ETIMEDOUT);
