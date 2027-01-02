@@ -1,0 +1,53 @@
+--- a/libavcodec/mediacodecdec.c
++++ b/libavcodec/mediacodecdec.c
+@@ -67,6 +67,7 @@
+ 
+     AVPacket buffered_pkt;
+     AVBSFContext *fel_base_bsf;
++    unsigned fongmi_no_progress_calls;
+ 
+     int delay_flush;
+     int amlogic_mpeg2_api23_workaround;
+@@ -1156,6 +1157,22 @@
+ {
+     MediaCodecContext *s = avctx->priv_data;
+     const AVFrame *frame_props = NULL;
++
++    if (s->ctx && s->ctx->current_input_buffer < 0) {
++        s->fongmi_no_progress_calls++;
++        if ((s->fongmi_no_progress_calls % 250) == 0)
++            av_log(avctx, AV_LOG_INFO,
++                   "MediaCodec no-progress calls=%u input_index=%d buffered=%d\n",
++                   s->fongmi_no_progress_calls, s->ctx->current_input_buffer,
++                   s->buffered_pkt.size);
++        if (s->fongmi_no_progress_calls >= 1000) {
++            av_log(avctx, AV_LOG_ERROR,
++                   "MediaCodec stalled: no input/output progress after %u calls\n",
++                   s->fongmi_no_progress_calls);
++            s->fongmi_no_progress_calls = 0;
++            return AVERROR(ETIMEDOUT);
++        }
++    }
+     int ret;
+     ssize_t index;
+ 
+@@ -1191,8 +1208,10 @@
+ 
+     /* poll for new frame */
+     ret = ff_mediacodec_dec_receive(avctx, s->ctx, frame, false);
+-    if (ret != AVERROR(EAGAIN))
++    if (ret != AVERROR(EAGAIN)) {
++        s->fongmi_no_progress_calls = 0;
+         return ret;
++    }
+ 
+     /* feed decoder */
+     int64_t deadline = s->dovi_fel_layer ? av_gettime_relative() + 500000 : 0;
+@@ -1231,6 +1250,7 @@
+                 return ret;
+             }
+             s->ctx->current_input_buffer = index;
++            s->fongmi_no_progress_calls = 0;
+             audio_deadline = 0;
+         }
+ 
