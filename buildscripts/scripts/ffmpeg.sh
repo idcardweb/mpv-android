@@ -20,13 +20,19 @@ if [[ ! -f "$ffmpeg_recovery_patch" ]]; then echo "Missing required FFmpeg recov
 if ! grep -q 'MediaCodec stalled: no input/output progress' libavcodec/mediacodecdec.c; then
     patch -p1 < "$ffmpeg_recovery_patch"
 fi
-# Apply the one-shot MediaCodec call trace to the pinned FFmpeg source.
-# The source checkout is fresh in Actions; the marker makes local reruns harmless.
-ffmpeg_trace_patch="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/patches/ffmpeg-mediacodec-trace-v5.patch"
-if [[ ! -f "$ffmpeg_trace_patch" ]]; then echo "Missing required FFmpeg trace patch: $ffmpeg_trace_patch" >&2; exit 1; fi
+# mediacodec-recovery-v11.patch is a single combined patch. It already
+# contains the v5 call tracing plus the persistent recovery logic. Do not
+# apply the old v5 patch separately: both patches touch the same FFmpeg
+# hunks and applying both causes rejects or silently ignored hunks.
 if ! grep -q 'fongmi_mc output_call' libavcodec/mediacodec_wrapper.c; then
-    patch -p1 < "$ffmpeg_trace_patch"
+    echo "FFmpeg v11 combined patch did not install the v5 trace marker" >&2
+    exit 1
 fi
+if ! grep -q 'fongmi_check_no_progress' libavcodec/mediacodecdec.c; then
+    echo "FFmpeg v11 combined patch did not install recovery logic" >&2
+    exit 1
+fi
+
 cd _build$ndk_suffix
 
 cpu=armv7-a
