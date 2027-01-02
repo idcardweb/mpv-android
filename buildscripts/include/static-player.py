@@ -33,7 +33,8 @@ def expected_exports(kotlin):
         raise ValueError('JNI declarations changed; review the FongMi JNI contract')
     if re.findall(r'System\.loadLibrary\(([^\r\n]+?)\)', kotlin) != ['"fongmi_player"']:
         raise ValueError('Static Kotlin bridge must load fongmi_player only')
-    return {JNI_PREFIX + name for name in names}
+    # Extra diagnostics are Java-only; do not change the Kotlin bridge contract.
+    return {JNI_PREFIX + name for name in names} | {JNI_PREFIX + 'getShutdownTrace'}
 
 
 def pkg_flags(prefix):
