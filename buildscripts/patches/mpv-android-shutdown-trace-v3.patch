@@ -1,0 +1,409 @@
+--- a/player/client.c
++++ b/player/client.c
+@@ -598,8 +598,53 @@
+ 
+ // Can be called on the core thread only. Idempotent.
+ // Also happens to take care of shutting down any async work.
++// Android single-JNI shutdown diagnostics. No libmpv calls or locks when sampled.
++static atomic_uint fongmi_shutdown_trace;
++void fongmi_reset_core_shutdown_trace(void);
++unsigned fongmi_get_core_shutdown_trace(void);
++
++void fongmi_reset_core_shutdown_trace(void)
++{
++    atomic_store_explicit(&fongmi_shutdown_trace, 0, memory_order_relaxed);
++}
++
++unsigned fongmi_get_core_shutdown_trace(void)
++{
++    return atomic_load_explicit(&fongmi_shutdown_trace, memory_order_relaxed);
++}
++
++static void fongmi_mark_shutdown(unsigned flags)
++{
++    atomic_fetch_or_explicit(&fongmi_shutdown_trace, flags, memory_order_relaxed);
++}
++
++// Diagnostic-only snapshots: core, VO and nested Android video operation.
++static atomic_uint fongmi_video_stages[3];
++void fongmi_video_stage(unsigned slot, unsigned stage);
++unsigned fongmi_get_video_stages(void);
++void fongmi_reset_video_stages(void);
++
++void fongmi_video_stage(unsigned slot, unsigned stage)
++{
++    atomic_store_explicit(&fongmi_video_stages[slot], stage, memory_order_relaxed);
++}
++
++unsigned fongmi_get_video_stages(void)
++{
++    return atomic_load_explicit(&fongmi_video_stages[0], memory_order_relaxed) |
++           (atomic_load_explicit(&fongmi_video_stages[1], memory_order_relaxed) << 8) |
++           (atomic_load_explicit(&fongmi_video_stages[2], memory_order_relaxed) << 16);
++}
++
++void fongmi_reset_video_stages(void)
++{
++    for (unsigned i = 0; i < 3; i++)
++        fongmi_video_stage(i, 0);
++}
++
+ void mp_shutdown_clients(struct MPContext *mpctx)
+ {
++    fongmi_mark_shutdown(1u << 22);
+     struct mp_client_api *clients = mpctx->clients;
+ 
+     // Forcefully abort async work after 2 seconds of waiting.
+@@ -627,6 +672,7 @@
+         }
+ 
+         mp_client_broadcast_event(mpctx, MPV_EVENT_SHUTDOWN, NULL);
++        fongmi_mark_shutdown(1u << 23);
+         mp_wait_events(mpctx);
+ 
+         mp_mutex_lock(&clients->lock);
+@@ -1287,11 +1333,14 @@
+     struct mp_cmd *cmd;
+     struct mpv_handle *reply_ctx;
+     uint64_t userdata;
++    bool trace_quit;
+ };
+ 
+ static void async_cmd_complete(struct mp_cmd_ctx *cmd)
+ {
+     struct async_cmd_request *req = cmd->on_completion_priv;
++    if (req->trace_quit)
++        fongmi_mark_shutdown(1u << 20);
+ 
+     struct mpv_event_command *data = talloc_zero(NULL, struct mpv_event_command);
+     data->result = cmd->result;
+@@ -1304,7 +1353,8 @@
+         .error = cmd->success ? 0 : MPV_ERROR_COMMAND,
+     };
+     send_reply(req->reply_ctx, req->userdata, &reply);
+-
++    if (req->trace_quit)
++        fongmi_mark_shutdown(1u << 21);
+     talloc_free(req);
+ }
+ 
+@@ -1313,6 +1363,9 @@
+     struct async_cmd_request *req = data;
+ 
+     struct mp_cmd *cmd = req->cmd;
++    req->trace_quit = req->userdata == UINT64_MAX && strcmp(cmd->def->name, "quit") == 0;
++    if (req->trace_quit)
++        fongmi_mark_shutdown(1u << 19);
+     ta_set_parent(cmd, NULL);
+     req->cmd = NULL;
+ 
+--- a/player/playloop.c
++++ b/player/playloop.c
+@@ -16,6 +16,8 @@
+  */
+ 
+ #include <assert.h>
++
++void fongmi_video_stage(unsigned slot, unsigned stage);
+ #include <inttypes.h>
+ #include <math.h>
+ #include <stdbool.h>
+@@ -53,6 +55,7 @@
+ // mp_wait_events() was called.
+ void mp_wait_events(struct MPContext *mpctx)
+ {
++    fongmi_video_stage(0, 16);
+     mp_client_send_property_changes(mpctx);
+ 
+     stats_event(mpctx->stats, "iterations");
+@@ -61,7 +64,9 @@
+     if (sleeping)
+         MP_STATS(mpctx, "start sleep");
+ 
++    fongmi_video_stage(0, 17);
+     mp_dispatch_queue_process(mpctx->dispatch, mpctx->sleeptime);
++    fongmi_video_stage(0, 0);
+ 
+     mpctx->sleeptime = INFINITY;
+ 
+@@ -1369,22 +1374,28 @@
+         return;
+     }
+ 
++    fongmi_video_stage(0, 1);
+     update_demuxer_properties(mpctx);
+ 
+     update_vo_chain_el_state(mpctx);
+ 
+     handle_cursor_autohide(mpctx);
++    fongmi_video_stage(0, 2);
+     handle_vo_events(mpctx);
++    fongmi_video_stage(0, 3);
+     handle_command_updates(mpctx);
+ 
+     if (mpctx->lavfi && mp_filter_has_failed(mpctx->lavfi))
+         mpctx->stop_play = AT_END_OF_FILE;
+ 
++    fongmi_video_stage(0, 4);
+     fill_audio_out_buffers(mpctx);
++    fongmi_video_stage(0, 5);
+     write_video(mpctx);
+ 
+     handle_lazy_streams(mpctx);
+ 
++    fongmi_video_stage(0, 6);
+     handle_playback_restart(mpctx);
+ 
+     handle_playback_time(mpctx);
+@@ -1393,8 +1404,10 @@
+ 
+     handle_clipboard_updates(mpctx);
+ 
++    fongmi_video_stage(0, 7);
+     update_osd_msg(mpctx);
+ 
++    fongmi_video_stage(0, 8);
+     handle_update_subtitles(mpctx);
+ 
+     disc_nav_update(mpctx);
+@@ -1411,27 +1424,35 @@
+ 
+     update_core_idle_state(mpctx);
+ 
++    fongmi_video_stage(0, 9);
+     execute_queued_seek(mpctx);
+ 
+     if (mpctx->stop_play)
+         return;
+ 
++    fongmi_video_stage(0, 10);
+     handle_osd_redraw(mpctx);
+ 
++    fongmi_video_stage(0, 11);
+     if (mp_filter_graph_run(mpctx->filter_root))
+         mp_wakeup_core(mpctx);
+ 
++    fongmi_video_stage(0, 12);
+     mp_wait_events(mpctx);
+ 
++    fongmi_video_stage(0, 13);
+     handle_update_cache(mpctx);
+ 
+     mp_process_input(mpctx);
+ 
++    fongmi_video_stage(0, 14);
+     handle_option_callbacks(mpctx);
+ 
+     handle_chapter_change(mpctx);
+ 
++    fongmi_video_stage(0, 15);
+     handle_force_window(mpctx, false);
++    fongmi_video_stage(0, 0);
+ }
+ 
+ void mp_idle(struct MPContext *mpctx)
+--- a/video/out/vo.c
++++ b/video/out/vo.c
+@@ -16,6 +16,8 @@
+  */
+ 
+ #include <assert.h>
++
++void fongmi_video_stage(unsigned slot, unsigned stage);
+ #include <math.h>
+ #include <stdatomic.h>
+ #include <stdbool.h>
+@@ -1559,7 +1561,9 @@
+ 
+         stats_time_start(in->stats, "video-draw");
+ 
++        fongmi_video_stage(1, 1);
+         in->visible = vo->driver->draw_frame(vo, frame);
++        fongmi_video_stage(1, 0);
+ 
+         stats_time_end(in->stats, "video-draw");
+ 
+@@ -1568,7 +1572,9 @@
+         stats_time_start(in->stats, "video-flip");
+ 
+         int64_t present_time = mp_time_ns();
++        fongmi_video_stage(1, 2);
+         vo->driver->flip_page(vo);
++        fongmi_video_stage(1, 0);
+ 
+         struct vo_vsync_info vsync = {
+             .skipped_vsyncs = -1,
+@@ -1693,8 +1699,12 @@
+     bool is_video_frame = frame->current != NULL;
+     mp_mutex_unlock(&in->lock);
+ 
++    fongmi_video_stage(1, 3);
+     bool visible = vo->driver->draw_frame(vo, frame);
++    fongmi_video_stage(1, 0);
++    fongmi_video_stage(1, 4);
+     vo->driver->flip_page(vo);
++    fongmi_video_stage(1, 0);
+ 
+     // NORETAIN redraws only update overlays, leaving the video Surface intact.
+     if (visible && !(vo->driver->caps & VO_CAP_NORETAIN)) {
+@@ -1742,11 +1752,15 @@
+     vo_event(vo, VO_EVENT_WIN_STATE);
+ 
+     while (1) {
++        fongmi_video_stage(1, 5);
+         mp_dispatch_queue_process(vo->in->dispatch, 0);
++        fongmi_video_stage(1, 0);
+         if (in->terminate)
+             break;
+         stats_event(in->stats, "iterations");
++        fongmi_video_stage(1, 6);
+         vo->driver->control(vo, VOCTRL_CHECK_EVENTS, NULL);
++        fongmi_video_stage(1, 0);
+         bool working = render_frame(vo);
+         int64_t now = mp_time_ns();
+         int64_t wait_until = now + MP_TIME_S_TO_NS(working ? 0 : 1000);
+--- a/video/out/opengl/context_android.c
++++ b/video/out/opengl/context_android.c
+@@ -16,6 +16,8 @@
+  */
+ 
+ #include <EGL/egl.h>
++
++void fongmi_video_stage(unsigned slot, unsigned stage);
+ #include <EGL/eglext.h>
+ #include <android/data_space.h>
+ #include <dlfcn.h>
+@@ -325,7 +327,9 @@
+     if (p->buffer_width != w || p->buffer_height != h) {
+         ANativeWindow *window = vo_android_native_window(ctx->vo);
+         int32_t format = ANativeWindow_getFormat(window);
++        fongmi_video_stage(2, 1);
+         int ret = ANativeWindow_setBuffersGeometry(window, w, h, format);
++        fongmi_video_stage(2, 0);
+         if (ret) {
+             MP_ERR(ctx, "Failed to set native window geometry: %d\n", ret);
+             return;
+@@ -334,7 +338,10 @@
+         p->buffer_height = h;
+     }
+ 
+-    if (eglSwapBuffers(p->egl_display, p->egl_surface) && size_known)
++    fongmi_video_stage(2, 2);
++    EGLBoolean swapped = eglSwapBuffers(p->egl_display, p->egl_surface);
++    fongmi_video_stage(2, 0);
++    if (swapped && size_known)
+         vo_android_surface_frame_presented(ctx->vo, drawn_w, drawn_h);
+ }
+ 
+--- a/video/out/hwdec/hwdec_aimagereader.c
++++ b/video/out/hwdec/hwdec_aimagereader.c
+@@ -1,3 +1,4 @@
++unsigned fongmi_get_video_stages(void);
+ /*
+  * Copyright (c) 2021 sfan5 <sfan5@live.de>
+  *
+@@ -18,6 +19,8 @@
+  */
+ 
+ #include "config.h"
++
++void fongmi_video_stage(unsigned slot, unsigned stage);
+ 
+ #include <dlfcn.h>
+ #include <errno.h>
+@@ -724,7 +727,7 @@
+     return 0;
+ }
+ 
+-static bool release_gl_mapping(struct ra_hwdec_mapper *mapper)
++static bool release_gl_mapping_impl(struct ra_hwdec_mapper *mapper)
+ {
+     struct priv *p = mapper->priv;
+     struct priv_owner *o = mapper->owner->priv;
+@@ -754,8 +757,11 @@
+             }
+         }
+         // An unfenced image can only be returned after GL finishes sampling it.
+-        if (fence == EGL_NO_NATIVE_FENCE_FD_ANDROID)
++        if (fence == EGL_NO_NATIVE_FENCE_FD_ANDROID) {
++            fongmi_video_stage(2, 7);
+             gl->Finish();
++            fongmi_video_stage(2, 8);
++        }
+     }
+     if (p->egl_image) {
+         if (!p->DestroyImageKHR(p->egl_image_display, p->egl_image)) {
+@@ -777,6 +783,15 @@
+ }
+ 
+ // Takes ownership of the replacement, including when retiring the old image fails.
++static bool release_gl_mapping(struct ra_hwdec_mapper *mapper)
++{
++    unsigned previous = (fongmi_get_video_stages() >> 16) & 255;
++    fongmi_video_stage(2, 8);
++    bool result = release_gl_mapping_impl(mapper);
++    fongmi_video_stage(2, previous);
++    return result;
++}
++
+ static bool replace_gl_mapping(struct ra_hwdec_mapper *mapper, EGLDisplay display,
+                                EGLImageKHR egl_image, AImage *image,
+                                struct mp_image *frame)
+@@ -959,7 +974,7 @@
+     return ret < 0 ? ret : 1;
+ }
+ 
+-static int mapper_map(struct ra_hwdec_mapper *mapper)
++static int mapper_map_impl(struct ra_hwdec_mapper *mapper)
+ {
+     struct priv *p = mapper->priv;
+     struct priv_owner *o = mapper->owner->priv;
+@@ -1003,9 +1018,11 @@
+     if (p->pending_frame) {
+         expected_timestamp_ns = p->pending_timestamp_ns;
+     } else {
++        fongmi_video_stage(2, 4);
+         int release_status = require_fel
+             ? render_fel_output(o, buffer, &expected_timestamp_ns)
+             : av_mediacodec_release_buffer_status(buffer, 1);
++        fongmi_video_stage(2, 3);
+         if (release_status < 0) {
+             MP_ERR(mapper, "Failed rendering MediaCodec output buffer\n");
+             return -1;
+@@ -1026,8 +1043,10 @@
+ 
+     AImage *image = NULL;
+     int acquire_fence = -1;
++    fongmi_video_stage(2, 5);
+     media_status_t ret =
+         acquire_image(mapper, &image, &acquire_fence, expected_timestamp_ns);
++    fongmi_video_stage(2, 3);
+     if (ret == AMEDIA_IMGREADER_NO_BUFFER_AVAILABLE && !require_fel) {
+         MP_VERBOSE(mapper, "Waiting for frame timed out\n");
+         return RA_HWDEC_MAP_RETRY;
+@@ -1125,8 +1144,10 @@
+     }
+ 
+     const int attribs[] = {EGL_NONE};
++    fongmi_video_stage(2, 6);
+     EGLImageKHR egl_image = p->CreateImageKHR(egl_display,
+         EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_ANDROID, buf, attribs);
++    fongmi_video_stage(2, 3);
+     if (!egl_image) {
+         o->AImage_delete(image);
+         return -1;
+@@ -1155,6 +1176,14 @@
+     return 0;
+ }
+ 
++
++static int mapper_map(struct ra_hwdec_mapper *mapper)
++{
++    fongmi_video_stage(2, 3);
++    int result = mapper_map_impl(mapper);
++    fongmi_video_stage(2, 0);
++    return result;
++}
+ 
+ const struct ra_hwdec_driver ra_hwdec_aimagereader = {
+     .name = "aimagereader",
