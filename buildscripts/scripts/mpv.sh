@@ -42,6 +42,8 @@ if [[ ! -f common/fongmi_video_progress.h ]]; then
     patch --batch --forward --fuzz=0 -p1 < "$video_progress_patch"
 fi
 patch --batch --dry-run -R --fuzz=0 -p1 < "$video_progress_patch" > /dev/null
+# The receive path has the cumulative v3 instrumentation at this point.
+apply_dependency_patch mpv . "$DIR/patches/mpv-mediacodec-timeout-fallback-v13.patch"
 iconv_dep="iconv = declare_dependency(compile_args: ['-I$prefix_dir/include'], link_args: ['$prefix_dir/lib/libiconv.a', '$prefix_dir/lib/libcharset.a'])"
 ${SED:-sed} -i.bak \
     -e "/^iconv = dependency('iconv', required: get_option('iconv'))$/c\\$iconv_dep" \
