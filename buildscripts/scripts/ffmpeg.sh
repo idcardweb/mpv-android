@@ -14,6 +14,11 @@ else
 fi
 
 mkdir -p _build$ndk_suffix
+# Apply the MediaCodec recovery patch to the pinned FFmpeg checkout.
+ffmpeg_recovery_patch="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/patches/mediacodec-recovery-v6.patch"
+if [[ -f "$ffmpeg_recovery_patch" ]] && ! grep -q 'MediaCodec stalled: no input/output progress' libavcodec/mediacodecdec.c; then
+    patch -p1 < "$ffmpeg_recovery_patch"
+fi
 # Apply the one-shot MediaCodec call trace to the pinned FFmpeg source.
 # The source checkout is fresh in Actions; the marker makes local reruns harmless.
 ffmpeg_trace_patch="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/patches/ffmpeg-mediacodec-trace-v5.patch"
